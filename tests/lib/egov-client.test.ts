@@ -156,7 +156,43 @@ describe('fetchLawData — law_id 直接指定', () => {
     await expect(fetchLawData('999ZZ0000000000')).rejects.toThrow(
       '法令が見つかりません (law_id: 999ZZ0000000000)'
     );
-    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/999ZZ0000000000']);
+    // law_data が 404 なら XML 版も確かめ、両方 404 のときだけ「見つかりません」にする
+    expect(urls).toEqual([
+      'https://laws.e-gov.go.jp/api/2/law_data/999ZZ0000000000',
+      'https://laws.e-gov.go.jp/api/2/law_file/xml/999ZZ0000000000',
+    ]);
+  });
+
+  it('law_data だけ 404 の法令は law_file/xml で取り直す（2026-12-14 法人税法施行令）', async () => {
+    const urls: string[] = [];
+    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<Law Era="Showa" Year="40" Num="097" LawType="CabinetOrder"><LawNum>昭和四十年政令第九十七号</LawNum><LawBody><LawTitle Kana="ほうじんぜいほうしこうれい">法人税法施行令</LawTitle>
+    <MainProvision><Article Num="1"><ArticleCaption>（定義）</ArticleCaption><ArticleTitle>第一条</ArticleTitle>
+      <Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence Num="1">この政令において「国内」&amp;「国外」とは、　次による。</Sentence></ParagraphSentence></Paragraph>
+    </Article></MainProvision></LawBody></Law>`;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.includes('/law_file/xml/')) return new Response(xml, { status: 200 });
+        return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+      })
+    );
+
+    const result = await fetchLawData('法人税法施行令');
+
+    expect(result.lawId).toBe('340CO0000000097');
+    expect(result.lawTitle).toBe('法人税法施行令');
+    expect(result.data.law_info.law_num).toBe('昭和四十年政令第九十七号');
+    expect(urls).toEqual([
+      'https://laws.e-gov.go.jp/api/2/law_data/340CO0000000097',
+      'https://laws.e-gov.go.jp/api/2/law_file/xml/340CO0000000097',
+    ]);
+    const { extractArticle } = await import('../../src/lib/egov-parser.js');
+    const art = extractArticle(result.data, '1');
+    // 実体参照は戻し、全角空白は本文として残す
+    expect(JSON.stringify(art)).toContain('この政令において「国内」&「国外」とは、　次による。');
   });
 
   it('e-Gov 実 API からも law_id 直接指定で取得できる', async () => {

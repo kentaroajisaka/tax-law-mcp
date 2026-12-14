@@ -10,6 +10,7 @@ import type { EgovLawSearchResult, EgovLawData, EgovKeywordSearchItem } from './
 import { resolveLawName } from './law-registry.js';
 import { extractLawTitle } from './egov-parser.js';
 import { NotFoundError } from './errors.js';
+import { parseLawXml, lawInfoFromXml } from './egov-xml.js';
 
 const EGOV_API_BASE = 'https://laws.e-gov.go.jp/api/2';
 const MIN_REQUEST_INTERVAL_MS = 200; // 5 req/sec (takurot版参考)
@@ -162,20 +163,41 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
     headers: { 'Accept': 'application/json' },
   });
 
+  let data: EgovLawData;
+  if (res.ok) {
+    data = (await res.json()) as EgovLawData;
+  } else if (res.status === 404) {
+    // /law_data が特定の法令だけ 404 を返すことがある（2026-12-14 法人税法施行令）。
+    // 同じ法令の XML 版（/law_file/xml）で取り直す。
+    data = await fetchLawDataFromXml(lawId);
+  } else {
+    throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
+  }
+
+  // キャッシュに保存
+  lawDataCache.set(lawId, JSON.stringify(data));
+
+  return { data, lawId, lawTitle: extractLawTitle(data) };
+}
+
+/**
+ * /law_file/xml から法令全文を取り、/law_data と同じ形にして返す。
+ * XML も 404 なら法令が無いものとして NotFoundError にする。
+ */
+async function fetchLawDataFromXml(lawId: string): Promise<EgovLawData> {
+  await rateLimit();
+  const res = await fetch(`${EGOV_API_BASE}/law_file/xml/${lawId}`, {
+    headers: { 'Accept': 'application/xml' },
+  });
   if (!res.ok) {
     if (res.status === 404) {
       throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
     }
     throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
   }
-
-  const json = await res.json();
-  const data = json as EgovLawData;
-
-  // キャッシュに保存
-  lawDataCache.set(lawId, JSON.stringify(data));
-
-  return { data, lawId, lawTitle: extractLawTitle(data) };
+  const law = parseLawXml(await res.text());
+  if (law.tag !== 'Law') throw new Error(`e-Gov の法令XMLの形が想定と違います（根が <${law.tag}>）`);
+  return { law_info: lawInfoFromXml(law, lawId), law_full_text: law };
 }
 
 /**
