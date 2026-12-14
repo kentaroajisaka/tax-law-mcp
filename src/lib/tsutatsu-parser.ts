@@ -19,6 +19,9 @@ export function parseTocLinks(
   tocFormat?: string,
   tocPath?: string
 ): TsutatsuTocLink[] {
+  // 目次にも、取り下げたリンクが <!-- ... --> で残っていることがある。画面に出ないので外す。
+  html = html.replace(/<!--[\s\S]*?-->/g, '');
+
   let links: TsutatsuTocLink[];
 
   switch (tocFormat) {
@@ -29,8 +32,7 @@ export function parseTocLinks(
       links = parseTocLinks_SochihoP(html, tocPath);
       break;
     case 'sochiho-article':
-      // 法人税措置法通達: 第X条 がリンクテキストに含まれるため kihon と同じパーサーで動く
-      links = parseTocLinks_Kihon(html);
+      links = parseTocLinks_SochihoArticle(html);
       break;
     default:
       links = parseTocLinks_Kihon(html);
@@ -105,6 +107,54 @@ function parseTocLinks_Kihon(html: string): TsutatsuTocLink[] {
     });
   }
 
+  return links;
+}
+
+/**
+ * 措置法通達（法人税編）形式のTOCパーサー
+ *
+ * 条ごとに「第42条の3の2《…》関係」のリンクが並ぶ。款に分かれた条は、見出しがリンク無しの <p> で、
+ * 款だけがリンクになっている:
+ *   <p class="indent2">第61条の4《交際費等の損金不算入》関係</p>
+ *   <p class="indent3"><a href=".../08_61_4a.htm">第1款　交際費等の範囲</a></p>
+ * 款のリンクには条番号が無いので、直前の見出しの条番号（articleKey）と見出し文を引き継ぐ。
+ */
+function parseTocLinks_SochihoArticle(html: string): TsutatsuTocLink[] {
+  const links: TsutatsuTocLink[] = [];
+  // alt1: リンク無しの「第N条の…《…》関係」見出し（<p>…</p> の中身がそれだけのもの）
+  // alt2: <a> リンク
+  const tokenRegex =
+    /<p[^>]*>\s*(第\d+条(?:の\d+)*[^<]*?関係)\s*<\/p>|<a\s+href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let parentKey: string | undefined;
+  let parentText: string | undefined;
+  let match;
+  while ((match = tokenRegex.exec(html)) !== null) {
+    if (match[1] !== undefined) {
+      parentText = stripTags(match[1]).trim();
+      parentKey = extractArticleKey(parentText);
+      continue;
+    }
+    const href = match[2];
+    let text = stripTags(match[3]).trim();
+    if (!href.includes('/law/tsutatsu/') || !text) continue;
+
+    let articleKey = extractArticleKey(text);
+    if (articleKey) {
+      // 条のリンクが来たら、それより前の見出しは引き継がない
+      parentKey = undefined;
+      parentText = undefined;
+    } else if (parentKey && /^第\d+款/.test(text)) {
+      articleKey = parentKey;
+      text = `${parentText!.replace(/《.*$/, '')} ${text}`;
+    }
+
+    links.push({
+      text,
+      href: href.split('#')[0],
+      articlePrefix: extractArticlePrefix(text),
+      articleKey,
+    });
+  }
   return links;
 }
 
@@ -247,6 +297,17 @@ export function findPageForNumber(
     }
   }
 
+  // 1.5 枝番まで含めた条番号（articleKey）で探す（措置法通達（法人税編））
+  //     例: "61の4(1)-1" → 第61条の4 の款のうち第1款。"の4" を落として第61条に当たるのを防ぐ。
+  const { key, kan } = splitArticleKey(tsutatsuNumber);
+  if (key) {
+    const sameArticle = tocLinks.filter(l => l.articleKey === key);
+    if (sameArticle.length > 0) {
+      const byKan = kan ? sameArticle.find(l => new RegExp(`(^|\\s)第${kan}款`).test(l.text)) : undefined;
+      return (byKan ?? sameArticle[0]).href;
+    }
+  }
+
   // 通達番号のプレフィックスを取得
   // "33-6" → "33", "2-1-1" → "2", "33-6の2" → "33"
   const prefix = tsutatsuNumber.split(/[-−–ー－]/)[0].replace(/の.*$/, '').trim();
@@ -317,6 +378,17 @@ export function getCandidatePages(
 
   const candidates: string[] = [];
   const seen = new Set<string>();
+
+  // -1. 枝番まで含めた条番号が同じリンク（同じ条の別の款）
+  const { key } = splitArticleKey(tsutatsuNumber);
+  if (key) {
+    for (const link of tocLinks) {
+      if (link.articleKey === key && !seen.has(link.href)) {
+        candidates.push(link.href);
+        seen.add(link.href);
+      }
+    }
+  }
 
   // 0. parentArticlePrefix 完全一致（見出しにリンクが無い条の配下サブリンク群）
   //    例: "47-8" が /08/01.htm に無くても、法第47条配下の /08/02・/08/03 を候補にする
@@ -395,14 +467,20 @@ export function extractTsutatsuEntry(
       const h = String.fromCharCode(ch.charCodeAt(0) >= 0xff10 ? ch.charCodeAt(0) - 0xfee0 : ch.charCodeAt(0));
       return `[${h}${String.fromCharCode(h.charCodeAt(0) + 0xfee0)}]`;
     });
-  const normalizedNumber = flexDigits(number)
+  // 番号は正規表現の特殊文字をエスケープしてから使う（"61の4(1)-1" の (1) をグループにしない）。
+  // カッコは半角・全角のどちらでも一致させる。
+  const toPattern = (t: string) =>
+    flexDigits(escapeRegex(t.trim()))
+      .replace(/\\\(|（/g, '[(（]')
+      .replace(/\\\)|）/g, '[)）]');
+  const normalizedNumber = toPattern(number)
     .replace(/[-−–ー－]/g, '[\\-−–ー－]');
 
   // 番号のプレフィックスとサフィックスに分割（タグ分割記述用）
   const dashParts = number.split(/[-−–ー－]/);
   const hasSplit = dashParts.length >= 2;
-  const splitPrefix = hasSplit ? flexDigits(dashParts[0].trim()) : '';
-  const splitSuffix = hasSplit ? dashParts.slice(1).map(flexDigits).join('[\\-−–ー－]') : '';
+  const splitPrefix = hasSplit ? toPattern(dashParts[0]) : '';
+  const splitSuffix = hasSplit ? dashParts.slice(1).map(toPattern).join('[\\-−–ー－]') : '';
 
   // 通達番号は「1タグ完結」または「タグ分割（<strong>49</strong><strong>－1</strong>）」の
   // いずれかで記述される。両形式のパターンを、末尾の枝番指定 branch を差し替えて生成する。
@@ -531,6 +609,23 @@ function extractPrefixFromNumber(num: string): string | undefined {
   return prefix || undefined;
 }
 
+/** 見出し・リンク文から枝番まで含めた条番号を取る。"第61条の4《…》関係" → "61の4" */
+function extractArticleKey(text: string): string | undefined {
+  const m = text.match(/^第(\d+)条((?:の\d+)*)/);
+  return m ? m[1] + m[2] : undefined;
+}
+
+/**
+ * 通達番号から、枝番まで含めた条番号と款番号を取る。
+ * "61の4(1)-1" → { key: "61の4", kan: "1" }、"61の4-1" → { key: "61の4" }、
+ * "33-6" のように枝番の無い条は key を返さない（従来の探し方に任せる）。
+ */
+function splitArticleKey(num: string): { key?: string; kan?: string } {
+  const head = num.normalize('NFKC').split(/[-−–ー－]/)[0].trim();
+  const m = head.match(/^(\d+(?:の\d+)+)(?:\((\d+)\))?$/);
+  return m ? { key: m[1], kan: m[2] } : {};
+}
+
 /** 全てのダッシュ系文字をASCIIハイフンに正規化 */
 function normalizeDashes(s: string): string {
   return s.replace(/[−–ー－]/g, '-');
@@ -570,7 +665,8 @@ function extractEntryText(html: string, startIdx: number): string {
 
   // 次の通達エントリの開始 or <h2> を見つける
   // 通達エントリは <strong>数字</strong> パターン
-  const nextEntryPattern = /(?:<strong>\s*\d+[-−–]\d+|<h2[\s>])/i;
+  // 「61の4(1)−2」のように条の枝番・款のカッコが付く番号も次のエントリとして扱う
+  const nextEntryPattern = /(?:<strong>\s*\d+(?:の\d+)*(?:[(（]\d+[)）])?[-−–]\d+|<h2[\s>])/i;
   // 最初のマッチをスキップ（自身）して、2番目以降を探す
   const afterSelf = remaining.substring(remaining.indexOf('</strong>') + '</strong>'.length);
   const nextMatch = nextEntryPattern.exec(afterSelf);

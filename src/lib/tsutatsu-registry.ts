@@ -152,8 +152,10 @@ export function resolveTsutatsuName(input: string): {
   name: string;
   entry: TsutatsuRegistryEntry | null;
 } {
-  const alias = TSUTATSU_ALIAS[input];
-  const name = alias ?? input;
+  // 「措通(法人税)」のような半角カッコ・前後の空白も受け付ける
+  const key = input.trim().replace(/\(/g, '（').replace(/\)/g, '）');
+  const alias = TSUTATSU_ALIAS[key];
+  const name = alias ?? key;
   const entry = TSUTATSU_REGISTRY[name] ?? null;
   return { name, entry };
 }

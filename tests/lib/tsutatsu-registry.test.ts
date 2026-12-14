@@ -75,3 +75,10 @@ describe('resolveTsutatsuName', () => {
     expect(entry).toBeNull();
   });
 });
+
+describe('resolveTsutatsuName の半角カッコ（Issue #11）', () => {
+  it('「措通(法人税)」を「措置法通達（法人税編）」に解決する', () => {
+    expect(resolveTsutatsuName('措通(法人税)').name).toBe('措置法通達（法人税編）');
+    expect(resolveTsutatsuName(' 措置法通達(法人税編) ').entry).not.toBeNull();
+  });
+});
