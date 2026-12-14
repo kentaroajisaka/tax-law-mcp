@@ -45,3 +45,15 @@ describe('parseLawXml', () => {
     expect(() => parseLawXml('<A><B>')).toThrow('法令XMLの形が不正です');
   });
 });
+
+describe('parseLawXml — 属性値の中の記号', () => {
+  it('属性値の「>」「/>」でタグを切らない', () => {
+    expect(parseLawXml('<Law><X a="a>b"/><LawBody/></Law>').children).toEqual([
+      { tag: 'X', attr: { a: 'a>b' }, children: [] },
+      { tag: 'LawBody', attr: {}, children: [] },
+    ]);
+    expect(parseLawXml("<A><X a='a/>b' c=\"d\">t</X></A>").children).toEqual([
+      { tag: 'X', attr: { a: 'a/>b', c: 'd' }, children: ['t'] },
+    ]);
+  });
+});

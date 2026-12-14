@@ -36,7 +36,8 @@ function parseAttrs(src: string): Record<string, string> | undefined {
 export function parseLawXml(xml: string): EgovNode {
   const root: EgovNode = { tag: '#root', children: [] };
   const stack: EgovNode[] = [root];
-  const tagRe = /<(\/?)([^\s/>!?]+)([^>]*?)(\/?)>|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<![^>]*>/g;
+  // 属性値の中の「>」「/>」でタグを切らないよう、属性は引用符ごと読む
+  const tagRe = /<(\/?)([^\s/>!?]+)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<![^>]*>/g;
   let last = 0;
 
   const pushText = (raw: string) => {
