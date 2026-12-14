@@ -484,3 +484,12 @@ describe('措置法通達（法人税編）のカッコ付き番号（Issue #11�
     expect(extractTsutatsuEntry(page, '61の4（1）-1', 'u')?.body).toContain('「交際費等」とは');
   });
 });
+
+describe('extractTsutatsuEntry — 次のエントリの区切り（レビューの指摘）', () => {
+  it('分割タグ（<strong>36</strong><strong>－15</strong>）と「ー」の次エントリの手前で切る', () => {
+    const html = `<p><strong>36－1</strong>第一本文</p><p><strong>36</strong><strong>－15</strong>第二本文</p>`;
+    expect(extractTsutatsuEntry(html, '36-1', 'u')?.body).not.toContain('第二本文');
+    const html2 = `<p><strong>61の4(1)−2</strong>本文A</p><p><strong>61の4(1)ー22</strong>本文B</p>`;
+    expect(extractTsutatsuEntry(html2, '61の4(1)-2', 'u')?.body).not.toContain('本文B');
+  });
+});
