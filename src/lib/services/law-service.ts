@@ -19,6 +19,7 @@ import {
   extractSupplArticle,
   type SupplProvisionInfo,
 } from '../egov-parser.js';
+import { normalizeAppdxTitle, extractAppdxTable, listAppdxTables } from '../egov-appdx.js';
 import { stripTags } from '../html-utils.js';
 import { NotFoundError } from '../errors.js';
 
@@ -30,6 +31,8 @@ export interface GetLawArticleResult {
   egovUrl: string;
   /** paragraph を省略して item を指定したとき、実際に一致した項番号 */
   matchedParagraph?: number;
+  /** 別表を返したとき true（見出しを「第◯条」の形にしない） */
+  isAppendix?: boolean;
 }
 
 export interface GetLawTocResult {
@@ -73,6 +76,31 @@ export async function getLawArticle(params: {
 
   const { data, lawId, lawTitle } = await fetchLawData(params.lawName);
   const egovUrl = getEgovUrl(lawId);
+
+  // 別表（「別表第二」「別表第2」）は本則の外にあるので別に探す
+  if (normalizeAppdxTitle(params.article)) {
+    if (params.paragraph !== undefined || params.subitem !== undefined) {
+      throw new NotFoundError('別表では paragraph・subitem は使えません。号は item で指定してください（例: item "13"）。');
+    }
+    const appdx = extractAppdxTable(data, params.article, params.item);
+    if (!appdx) {
+      const titles = listAppdxTables(data).map(t => t.title);
+      const itemDesc = params.item !== undefined ? ` 第${params.item}号` : '';
+      throw new NotFoundError(
+        titles.length
+          ? `${lawTitle} ${params.article}${itemDesc} が見つかりませんでした。この法令の別表: ${titles.join('、')}`
+          : `${lawTitle} には別表がありません。`
+      );
+    }
+    return {
+      lawTitle,
+      article: appdx.title,
+      articleCaption: appdx.related,
+      text: appdx.text,
+      egovUrl,
+      isAppendix: true,
+    };
+  }
 
   const result = extractArticle(
     data,
