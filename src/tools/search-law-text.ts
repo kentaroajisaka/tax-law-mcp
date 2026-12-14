@@ -18,10 +18,11 @@ const loader: LawLoader = (lawNameOrId) => fetchLawData(lawNameOrId) as ReturnTy
 export function registerSearchLawTextTool(server: McpServer) {
   server.tool(
     'search_law_text',
-    '法令の本文に書かれた言葉で条文を探す（e-Gov法令API v2 の全文検索）。法令名が分からない・条番号が分からないときに使う。' +
+    '法令の本文に書かれた言葉で条文を探す（e-Gov法令API v2 の全文検索）。条番号が分からないときは、まずこれで当たりをつけ、当たった条・項を get_law で取得する。' +
       '当たった法令ごとに、条・項の位置と抜粋、get_law への渡し方（law_name に law_id、article、paragraph）を返す。' +
-      '算用数字は法令の書き方に合わせて漢数字にして探す（例: "23歳未満の扶養親族" → "二十三歳未満の扶養親族"）。' +
-      '空白で区切ると「すべて含む」検索になる。法令名で探すときは search_law を使う。',
+      '本文は法令の書き方（漢数字・正式な用語）で探すこと。ふだんの呼び名・略語（例: "定額減税", "36協定", "グループホーム"）は条文に書かれていないので当たらない。' +
+      '算用数字は漢数字にして探す（例: "23歳未満の扶養親族" → "二十三歳未満の扶養親族"）。空白で区切ると「すべて含む」検索になる。' +
+      '法令の題名で探すときは search_law を使う。これで見つからないときだけ WebSearch で法令名・条番号を特定する。',
     {
       keyword: z
         .string()
