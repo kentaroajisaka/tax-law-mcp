@@ -124,3 +124,26 @@ describe('extractAppdxTable — 表の形（レビューの指摘）', () => {
     expect(t).toBe('一 前段　後段');
   });
 });
+
+describe('extractAppdxTable — 文と表の順序・空白（2回目のレビューの指摘）', () => {
+  const one = (sentence: EgovNode): EgovLawData => ({
+    law_info: { law_id: 'x', law_type: 'Act', law_num: '', promulgation_date: '' },
+    law_full_text: n('Law', [n('LawBody', [n('AppdxTable', [n('AppdxTableTitle', ['別表第一']),
+      n('Item', [n('ItemTitle', ['一']), sentence], { Num: '1' })])])]),
+  });
+
+  it('「前段 → 表 → 後段」の順を保つ', () => {
+    const t = extractAppdxTable(one(n('ItemSentence', [
+      n('Sentence', ['前段']),
+      n('Table', [n('TableRow', [n('TableColumn', [n('Sentence', ['甲'])])]), n('TableRow', [n('TableColumn', [n('Sentence', ['乙'])])])]),
+      n('Sentence', ['後段']),
+    ])), '別表第一')!.text;
+    expect(t.indexOf('一 前段')).toBeLessThan(t.indexOf('| 甲 |'));
+    expect(t.indexOf('| 乙 |')).toBeLessThan(t.indexOf('後段'));
+  });
+
+  it('Sentence の中の空白を消さない', () => {
+    const t = extractAppdxTable(one(n('ItemSentence', [n('Sentence', ['甲 ']), n('Sentence', ['乙'])])), '別表第一')!.text;
+    expect(t).toBe('一 甲 乙');
+  });
+});

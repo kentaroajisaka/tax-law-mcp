@@ -146,20 +146,27 @@ function renderNode(node: EgovNode, lines: string[], depth: number): void {
   }
 
   if (tag === 'Item' || /^Subitem\d+$/.test(tag)) {
-    let head = '';
-    const tables: EgovNode[] = [];
+    // 見出し（一・イ）と文を1行にし、文の中の表は出てきた順に、文の途中でも差し込む
+    let line = '';
+    const flush = () => { if (line.trim()) lines.push(indent + line.trim()); line = ''; };
     const rest: EgovNode[] = [];
     for (const c of node.children ?? []) {
       if (typeof c === 'string') continue;
-      if (/Title$/.test(c.tag)) head += textOf(c).trim() + ' ';
+      if (/Title$/.test(c.tag)) line += textOf(c).trim() + ' ';
       else if (/Sentence$/.test(c.tag)) {
-        const sb = sentenceBlock(c);
-        head += sb.text;
-        tables.push(...sb.tables);
+        const hasColumn = (c.children ?? []).some((k) => typeof k !== 'string' && k.tag === 'Column');
+        let first = true;
+        for (const k of c.children ?? []) {
+          if (typeof k === 'string') { line += k; continue; }
+          if (k.tag === 'Table') { flush(); renderTable(k, lines); continue; }
+          // 前段・後段（Column）は全角空白でつなぐ。Sentence どうしはそのまま（中の空白は残す）
+          if (k.tag === 'Column' && hasColumn && !first) line += '　';
+          line += k.tag === 'Column' ? textOf(k).trim() : textOf(k);
+          first = false;
+        }
       } else rest.push(c);
     }
-    if (head.trim()) lines.push(indent + head.trim());
-    for (const t of tables) renderTable(t, lines);
+    flush();
     for (const c of rest) renderNode(c, lines, depth + 1);
     return;
   }
@@ -196,23 +203,6 @@ function renderNode(node: EgovNode, lines: string[], depth: number): void {
     }
   }
   if (inline.trim()) lines.push(indent + inline.trim());
-}
-
-/**
- * 号・細目の文（ItemSentence など）を読む。中身は Sentence の並び、Column（前段・後段）の並び、
- * または Table のどれか（混ざることもある）。Table は文字にせず、表として返す。
- */
-function sentenceBlock(node: EgovNode): { text: string; tables: EgovNode[] } {
-  const parts: string[] = [];
-  const tables: EgovNode[] = [];
-  for (const c of node.children ?? []) {
-    if (typeof c === 'string') { if (c.trim()) parts.push(c.trim()); continue; }
-    if (c.tag === 'Table') tables.push(c);
-    else if (c.tag === 'Column') parts.push(textOf(c).trim());
-    else parts.push(textOf(c).trim());
-  }
-  const sep = (node.children ?? []).some((c) => typeof c !== 'string' && c.tag === 'Column') ? '　' : '';
-  return { text: parts.filter(Boolean).join(sep), tables };
 }
 
 /** 表を Markdown にする。rowspan・colspan のセルは、またがる行・列に同じ文字を入れて列をそろえる */
