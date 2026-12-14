@@ -5,7 +5,7 @@ import { searchLaw } from '../lib/services/law-service.js';
 export function registerSearchLawTool(server: McpServer) {
   server.tool(
     'search_law',
-    '法令を検索する。法令名・略称の部分一致で探し（完全一致→前方一致の順に並べる）、法令名で見つからないときは本文の全文検索に切り替える。法令名や law_id が分からない場合に使用。e-Gov法令API v2を使用。',
+    '法令を題名で検索する。法令名・略称の部分一致で探し（完全一致→前方一致の順に並べる）、法令名で見つからないときは本文の全文検索に切り替える。法令名や law_id が分からない場合に使用。条番号が分からない条文を本文の言葉で探すときは search_law_text を使う（条・項の位置まで返す）。e-Gov法令API v2を使用。',
     {
       keyword: z.string().describe(
         '法令名・略称の一部、または本文中の語。例: "所得税", "税理士法", "社労士法", "収用", "適格請求書"'
