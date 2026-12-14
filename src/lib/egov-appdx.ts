@@ -147,14 +147,19 @@ function renderNode(node: EgovNode, lines: string[], depth: number): void {
 
   if (tag === 'Item' || /^Subitem\d+$/.test(tag)) {
     let head = '';
+    const tables: EgovNode[] = [];
     const rest: EgovNode[] = [];
     for (const c of node.children ?? []) {
       if (typeof c === 'string') continue;
       if (/Title$/.test(c.tag)) head += textOf(c).trim() + ' ';
-      else if (/Sentence$/.test(c.tag)) head += sentenceText(c);
-      else rest.push(c);
+      else if (/Sentence$/.test(c.tag)) {
+        const sb = sentenceBlock(c);
+        head += sb.text;
+        tables.push(...sb.tables);
+      } else rest.push(c);
     }
     if (head.trim()) lines.push(indent + head.trim());
+    for (const t of tables) renderTable(t, lines);
     for (const c of rest) renderNode(c, lines, depth + 1);
     return;
   }
@@ -193,16 +198,27 @@ function renderNode(node: EgovNode, lines: string[], depth: number): void {
   if (inline.trim()) lines.push(indent + inline.trim());
 }
 
-/** Sentence が複数（前段・後段、Column）あるときは間を詰めずにつなぐ */
-function sentenceText(node: EgovNode): string {
-  const cols = (node.children ?? []).filter((c): c is EgovNode => typeof c !== 'string' && c.tag === 'Column');
-  if (cols.length) return cols.map((c) => textOf(c).trim()).join('　');
-  return textOf(node).trim();
+/**
+ * 号・細目の文（ItemSentence など）を読む。中身は Sentence の並び、Column（前段・後段）の並び、
+ * または Table のどれか（混ざることもある）。Table は文字にせず、表として返す。
+ */
+function sentenceBlock(node: EgovNode): { text: string; tables: EgovNode[] } {
+  const parts: string[] = [];
+  const tables: EgovNode[] = [];
+  for (const c of node.children ?? []) {
+    if (typeof c === 'string') { if (c.trim()) parts.push(c.trim()); continue; }
+    if (c.tag === 'Table') tables.push(c);
+    else if (c.tag === 'Column') parts.push(textOf(c).trim());
+    else parts.push(textOf(c).trim());
+  }
+  const sep = (node.children ?? []).some((c) => typeof c !== 'string' && c.tag === 'Column') ? '　' : '';
+  return { text: parts.filter(Boolean).join(sep), tables };
 }
 
 /** 表を Markdown にする。rowspan・colspan のセルは、またがる行・列に同じ文字を入れて列をそろえる */
 function renderTable(table: EgovNode, lines: string[]): void {
-  const rows = (table.children ?? []).filter((c): c is EgovNode => typeof c !== 'string' && c.tag === 'TableRow');
+  // 見出し行（TableHeaderRow／TableHeaderColumn）も表の行として読む
+  const rows = (table.children ?? []).filter((c): c is EgovNode => typeof c !== 'string' && (c.tag === 'TableRow' || c.tag === 'TableHeaderRow'));
   const carry: { text: string; left: number }[] = []; // 列ごとに、上の行から続くセル
   const out: string[][] = [];
   for (const row of rows) {

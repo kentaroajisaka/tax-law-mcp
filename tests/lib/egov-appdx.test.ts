@@ -85,3 +85,42 @@ describe('extractAppdxTable', () => {
     expect(extractToc(law())).toContain('## 別表\n- 別表第二 （第六条関係）\n- 別表第二の二 （第六条関係）\n- 別表第三');
   });
 });
+
+describe('extractAppdxTable — 表の形（レビューの指摘）', () => {
+  const withTable = (itemChildren: EgovNode[]): EgovLawData => ({
+    law_info: { law_id: 'x', law_type: 'Act', law_num: '', promulgation_date: '' },
+    law_full_text: n('Law', [n('LawBody', [n('AppdxTable', [n('AppdxTableTitle', ['別表第一']), n('Item', itemChildren, { Num: '1' })])])]),
+  });
+
+  it('見出し行（TableHeaderRow）を落とさない', () => {
+    const t = extractAppdxTable(withTable([
+      n('ItemTitle', ['一']), n('ItemSentence', [n('Sentence', ['次の表'])]),
+      n('TableStruct', [n('Table', [
+        n('TableHeaderRow', [n('TableHeaderColumn', ['見出しA']), n('TableHeaderColumn', ['見出しB'])]),
+        n('TableRow', [n('TableColumn', [n('Sentence', ['値A'])]), n('TableColumn', [n('Sentence', ['値B'])])]),
+      ])]),
+    ]), '別表第一')!.text;
+    expect(t).toContain('| 見出しA | 見出しB |\n| --- | --- |\n| 値A | 値B |');
+  });
+
+  it('号の文の中の表（ItemSentence > Table）を文字につなげず表にする', () => {
+    const t = extractAppdxTable(withTable([
+      n('ItemTitle', ['一']),
+      n('ItemSentence', [n('Sentence', ['柱書き']), n('Table', [
+        n('TableRow', [n('TableColumn', [n('Sentence', ['甲'])]), n('TableColumn', [n('Sentence', ['乙'])])]),
+        n('TableRow', [n('TableColumn', [n('Sentence', ['丙'])]), n('TableColumn', [n('Sentence', ['丁'])])]),
+      ])]),
+    ]), '別表第一')!.text;
+    expect(t).toContain('一 柱書き');
+    expect(t).toContain('| 甲 | 乙 |');
+    expect(t).toContain('| 丙 | 丁 |');
+    expect(t).not.toContain('柱書き甲');
+  });
+
+  it('前段・後段（Column）の文は全角空白でつなぐ', () => {
+    const t = extractAppdxTable(withTable([
+      n('ItemTitle', ['一']), n('ItemSentence', [n('Column', [n('Sentence', ['前段'])]), n('Column', [n('Sentence', ['後段'])])]),
+    ]), '別表第一')!.text;
+    expect(t).toBe('一 前段　後段');
+  });
+});
