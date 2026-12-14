@@ -169,9 +169,8 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
   if (res.ok) {
     data = lawDataFromBody(await res.text(), lawId);
   } else if (res.status === 404) {
-    // /law_data が特定の法令だけ 404 を返すことがある（2026-12-14 法人税法施行令。JSON だけ 404 で XML は取れる）。
-    // 同じ法令の XML 版（/law_file/xml）で取り直す。
-    data = await fetchLawDataFromXml(lawId);
+    // /law_data が特定の法令だけ 404 を返すことがある（2026-12-14 法人税法施行令・健康保険法など）。XML 版・現行版の版IDで取り直す
+    data = await fetchLawDataFallback(lawId);
   } else {
     throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
   }
@@ -187,9 +186,23 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
  */
 function lawDataFromBody(body: string, lawId: string): EgovLawData {
   const head = body.trimStart();
-  if (head.startsWith('{')) return JSON.parse(head) as EgovLawData;
-  if (head.startsWith('<')) return lawDataFromXml(head, lawId);
-  throw new Error(`e-Gov API の応答を読めません (law_id: ${lawId})`);
+  let data: EgovLawData;
+  if (head.startsWith('{')) {
+    try {
+      data = JSON.parse(head) as EgovLawData;
+    } catch {
+      throw new Error('e-Gov APIのレスポンスが不正なJSONです');
+    }
+  } else if (/^<(\?xml|law_data_response|Law)[\s>]/.test(head)) {
+    // e-Gov の障害時に HTML のお知らせが返ることがある（2026-12-14 に一時的に見た）。法令XMLの根だけを XML として読む
+    data = lawDataFromXml(head, lawId);
+  } else {
+    throw new Error(`e-Gov API の応答を読めません (law_id: ${lawId})`);
+  }
+  if (data?.law_full_text?.tag !== 'Law') {
+    throw new Error('e-Gov APIのレスポンス形式が不正です');
+  }
+  return data;
 }
 
 /**
@@ -207,22 +220,46 @@ function lawDataFromXml(xml: string, lawId: string): EgovLawData {
   return { law_info: lawInfoFromXml(law, lawId), law_full_text: law };
 }
 
+async function fetchForLawData(url: string, accept: string): Promise<Response> {
+  return fetch(url, { headers: { 'Accept': accept } });
+}
+
 /**
- * /law_file/xml から法令全文を取り、/law_data と同じ形にして返す。
- * XML も 404 なら法令が無いものとして NotFoundError にする。
+ * /law_data が 404 のときの取り直し。どれも 404（または現行版が見当たらない）なら法令が無いものとして扱う。
+ * 404 以外の失敗は「無い」とせず、e-Gov のエラーとして返す。
+ * 1. 同じ法令の XML 版（/law_file/xml）。2026-12-14 法人税法施行令は JSON だけ 404 で XML は取れた
+ * 2. 版の一覧（/law_revisions）から現行版の版IDを探し、版IDで取る。
+ *    2026-12-14 健康保険法・船員保険法は、既定の版だけ JSON も XML も 404 で、版IDを指定すると取れた
  */
-async function fetchLawDataFromXml(lawId: string): Promise<EgovLawData> {
+async function fetchLawDataFallback(lawId: string): Promise<EgovLawData> {
   await rateLimit();
-  const res = await fetch(`${EGOV_API_BASE}/law_file/xml/${lawId}`, {
-    headers: { 'Accept': 'application/xml' },
-  });
-  if (!res.ok) {
-    if (res.status === 404) {
-      throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
-    }
-    throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
+  const xmlRes = await fetchForLawData(`${EGOV_API_BASE}/law_file/xml/${lawId}`, 'application/xml');
+  if (xmlRes.ok) return lawDataFromXml(await xmlRes.text(), lawId);
+  if (xmlRes.status !== 404) throw new Error(`e-Gov API エラー: ${xmlRes.status} ${xmlRes.statusText}`);
+
+  await rateLimit();
+  const revRes = await fetchForLawData(`${EGOV_API_BASE}/law_revisions/${lawId}`, 'application/json');
+  if (revRes.status === 404) throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
+  if (!revRes.ok) throw new Error(`e-Gov API エラー: ${revRes.status} ${revRes.statusText}`);
+  let revs: { revisions?: { law_revision_id?: string; current_revision_status?: string }[] };
+  try {
+    revs = await revRes.json();
+  } catch {
+    throw new Error('e-Gov APIのレスポンスが不正なJSONです（law_revisions）');
   }
-  return lawDataFromXml(await res.text(), lawId);
+  if (!Array.isArray(revs?.revisions)) throw new Error('e-Gov APIのレスポンス形式が不正です（law_revisions）');
+  const current = revs.revisions.find((r) => r.current_revision_status === 'CurrentEnforced' && r.law_revision_id)?.law_revision_id;
+  if (!current) throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
+
+  await rateLimit();
+  const byRev = await fetchForLawData(`${EGOV_API_BASE}/law_data/${encodeURIComponent(current)}?response_format=json`, 'application/json');
+  if (byRev.ok) return lawDataFromBody(await byRev.text(), lawId);
+  if (byRev.status !== 404) throw new Error(`e-Gov API エラー: ${byRev.status} ${byRev.statusText}`);
+  await rateLimit();
+  const byRevXml = await fetchForLawData(`${EGOV_API_BASE}/law_file/xml/${encodeURIComponent(current)}`, 'application/xml');
+  if (byRevXml.ok) return lawDataFromXml(await byRevXml.text(), lawId);
+  if (byRevXml.status !== 404) throw new Error(`e-Gov API エラー: ${byRevXml.status} ${byRevXml.statusText}`);
+  throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
 }
 
 /**
