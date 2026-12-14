@@ -16,7 +16,7 @@ export function registerGetLawTool(server: McpServer) {
         'e-Gov の law_id を直接指定することもできる（例: "405AC0000000088" = 行政手続法）。プリセット未登録の法令はこちらが確実。'
       ),
       article: z.string().optional().describe(
-        '条文番号（format="toc"の場合は省略可）。例: "33", "33の2", "57の3", "第33条"'
+        '条文番号（format="toc"の場合は省略可）。例: "33", "33の2", "57の3", "第33条"。別表は "別表第二"（"別表第2" も可。号は item で指定）'
       ),
       paragraph: z.number().optional().describe(
         '項番号（省略時は条文全体）。例: 1, 2'
@@ -96,7 +96,7 @@ export function registerGetLawTool(server: McpServer) {
           return {
             content: [{
               type: 'text' as const,
-              text: `# ${result.lawTitle} — 目次\n\n${result.toc}\n\n（目次は本則のみ。経過措置・特例は附則にある: format="suppl" と supplementary="平成28年" 等で附則一覧を絞り込み、supplementary＋article で条文を取る）\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+              text: `# ${result.lawTitle} — 目次\n\n${result.toc}\n\n（目次は本則と別表。経過措置・特例は附則にある: format="suppl" と supplementary="平成28年" 等で附則一覧を絞り込み、supplementary＋article で条文を取る）\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
             }],
           };
         }
@@ -118,6 +118,16 @@ export function registerGetLawTool(server: McpServer) {
           item: args.item,
           subitem: args.subitem,
         });
+
+        if (result.isAppendix) {
+          const itemDisp = args.item !== undefined ? ` 第${String(args.item).replace(/_/g, 'の')}号` : '';
+          return {
+            content: [{
+              type: 'text' as const,
+              text: `# ${result.lawTitle} ${result.article}${itemDisp}\n${result.articleCaption ? `${result.articleCaption}\n` : ''}\n${result.text}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+            }],
+          };
+        }
 
         const articleDisplay = args.article.replace(/_/g, 'の');
         const effectiveParagraph = args.paragraph ?? result.matchedParagraph;

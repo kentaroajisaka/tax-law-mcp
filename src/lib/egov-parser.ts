@@ -10,6 +10,7 @@
  */
 
 import type { EgovNode, EgovLawData } from './types.js';
+import { listAppdxTables } from './egov-appdx.js';
 
 // ============================
 // 条文番号の正規化
@@ -155,6 +156,12 @@ export function extractToc(lawData: EgovLawData): string {
 
   const lines: string[] = [];
   collectToc(mainProvision, lines, 0);
+  // 別表は本則の外（LawBody の直下）にあるので、最後に並べる。get_law の article に「別表第二」のように渡せば取れる
+  const appdx = listAppdxTables(lawData);
+  if (appdx.length) {
+    lines.push('', '## 別表');
+    for (const t of appdx) lines.push(`- ${t.title}${t.related ? ` ${t.related}` : ''}`);
+  }
   return lines.join('\n');
 }
 
