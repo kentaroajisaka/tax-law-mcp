@@ -479,6 +479,8 @@ describe('措置法通達（法人税編）のカッコ付き番号（Issue #11�
     // 次のエントリ（61の4(1)−2）の手前で切る
     expect(e1?.body).not.toContain('次のような費用');
     expect(extractTsutatsuEntry(page, '61の4(1)-22', 'u')?.body).toContain('得意先');
+    // 全角ダッシュの次のエントリ（61の4（1）－22）の手前でも切る
+    expect(extractTsutatsuEntry(page, '61の4(1)-2', 'u')?.body).not.toContain('得意先');
     expect(extractTsutatsuEntry(page, '61の4（1）-1', 'u')?.body).toContain('「交際費等」とは');
   });
 });

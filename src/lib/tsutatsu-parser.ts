@@ -672,7 +672,7 @@ function extractEntryText(html: string, startIdx: number): string {
   // 次の通達エントリの開始 or <h2> を見つける
   // 通達エントリは <strong>数字</strong> パターン
   // 「61の4(1)−2」のように条の枝番・款のカッコが付く番号も次のエントリとして扱う
-  const nextEntryPattern = /(?:<strong>\s*\d+(?:の\d+)*(?:[(（]\d+[)）])?[-−–]\d+|<h2[\s>])/i;
+  const nextEntryPattern = /(?:<strong>\s*\d+(?:の\d+)*(?:[(（]\d+[)）])?[-−–－]\d+|<h2[\s>])/i;
   // 最初のマッチをスキップ（自身）して、2番目以降を探す
   const afterSelf = remaining.substring(remaining.indexOf('</strong>') + '</strong>'.length);
   const nextMatch = nextEntryPattern.exec(afterSelf);

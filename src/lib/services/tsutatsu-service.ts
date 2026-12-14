@@ -178,6 +178,9 @@ async function getJoKankeiEntry(
     const found = extractJoKankeiEntry(html, parsed.key, parsed.item, getNtaUrl(href));
     if (found) return found;
   }
+  if (!parsed.item) {
+    throw new NotFoundError(`${name} ${joLabel(parsed.key)} のページから本文を読めませんでした（国税庁のページの形が変わった可能性があります）。`);
+  }
   throw new NotFoundError(
     `${name} ${joLabel(parsed.key)} に ${parsed.item} が見つかりませんでした。\n\nlist_tsutatsu で section に「${parsed.key}-」を指定すると、この条の項目を確かめられます。`
   );

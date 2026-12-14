@@ -147,9 +147,18 @@ export function extractJoKankeiEntry(
   const h2 = [...before.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/gi)].pop();
   const caption = capMatch ? capMatch[1] : h2 ? stripTags(h2[1]).trim() : title;
 
-  // 次のエントリの手前で切る。<strong> で始まる段落は、次の番号か見出し（「（…）」「法定納期限」など）。
+  // 次のエントリの手前で切る。区切りは、番号だけの <strong> で始まる段落、見出し「（…）」で始まる段落、
+  // <strong> だけの段落（「法定納期限」のようなまとまりの見出し）、<h2>。
+  // 本文中の強調（<p><strong>重要</strong>続き</p>）では切らない。
   const after = body.substring(hit.index + hit[0].length);
-  const next = /<p[^>]*>\s*(?:<a[^>]*>\s*(?:<\/a>\s*)?)?<strong>|<h2[\s>]/i.exec(after);
+  const P = '<p[^>]*>\\s*(?:<a[^>]*>\\s*(?:<\\/a>\\s*)?)?<strong>\\s*(?:<a[^>]*>\\s*<\\/a>\\s*)?';
+  const next = new RegExp(
+    `${P}[0-9０-９]+(?:[-−–ー－‐][0-9０-９]+)*[\\s　]*<\\/strong>` +
+    `|${P}（[^<]*）\\s*<\\/strong>` +
+    `|${P}[^<]*<\\/strong>\\s*(?:<\\/a>\\s*)?<\\/p>` +
+    `|<h2[\\s>]`,
+    'i'
+  ).exec(after);
   const end = hit.index + hit[0].length + (next ? next.index : after.length);
 
   const text = htmlToText(body.substring(start, end));

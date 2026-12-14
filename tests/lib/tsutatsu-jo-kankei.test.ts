@@ -91,6 +91,13 @@ describe('extractJoKankeiEntry', () => {
     expect(e.body).not.toContain('目次');
   });
 
+  it('本文中の強調（<p><strong>重要</strong>続き</p>）では切らない', () => {
+    const html = `<h1>第9条関係</h1><p><strong>1</strong>　本文</p><p><strong>重要</strong>続き</p><p><strong>2</strong>　次</p>`;
+    const e = extractJoKankeiEntry(html, '9', '1', 'u')!;
+    expect(e.body).toContain('続き');
+    expect(e.body).not.toContain('次');
+  });
+
   it('無い番号は null', () => {
     expect(extractJoKankeiEntry(tsusoku, '2', '4', 'u')).toBeNull();
   });
