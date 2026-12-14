@@ -70,7 +70,7 @@ export interface TsutatsuRegistryEntry {
   /** 基本URL */
   baseUrl: string;
   /** TOCのHTML形式ヒント。省略時は 'kihon' */
-  tocFormat?: 'kihon' | 'sochiho-li' | 'sochiho-p' | 'sochiho-article';
+  tocFormat?: 'kihon' | 'sochiho-li' | 'sochiho-p' | 'sochiho-article' | 'jo-kankei';
 }
 
 /** 通達の解析結果 */

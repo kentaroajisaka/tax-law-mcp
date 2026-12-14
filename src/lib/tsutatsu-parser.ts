@@ -6,6 +6,7 @@
 
 import type { TsutatsuTocLink, TsutatsuEntry } from './types.js';
 import { stripTags } from './html-utils.js';
+import { parseTocLinks_JoKankei } from './tsutatsu-jo-kankei.js';
 
 /**
  * TOCページのHTMLからリンク一覧を抽出
@@ -34,16 +35,21 @@ export function parseTocLinks(
     case 'sochiho-article':
       links = parseTocLinks_SochihoArticle(html);
       break;
+    case 'jo-kankei':
+      links = parseTocLinks_JoKankei(html);
+      break;
     default:
       links = parseTocLinks_Kihon(html);
       break;
   }
 
   // 重複除去（同じhrefのものは最初だけ）
+  // 「第◯条関係」形式は1ページに条の項目が並ぶので、項目の番号ごとに残す
   const seen = new Set<string>();
   return links.filter(link => {
-    if (seen.has(link.href)) return false;
-    seen.add(link.href);
+    const key = tocFormat === 'jo-kankei' ? `${link.href}|${link.tsutatsuNumber ?? link.text}` : link.href;
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
 }

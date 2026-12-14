@@ -6,6 +6,7 @@
 import { resolveTsutatsuName, listSupportedTsutatsu } from '../tsutatsu-registry.js';
 import { fetchTsutatsuToc, fetchNtaPage, getNtaUrl } from '../tsutatsu-client.js';
 import { parseTocLinks, findPageForNumber, extractTsutatsuEntry, getCandidatePages, formatTocAsText } from '../tsutatsu-parser.js';
+import { splitJoKankeiNumber, extractJoKankeiEntry } from '../tsutatsu-jo-kankei.js';
 import { NotFoundError, UnsupportedError } from '../errors.js';
 import type { TsutatsuEntry, TsutatsuTocLink } from '../types.js';
 
@@ -47,6 +48,11 @@ export async function getTsutatsu(params: {
 
   // 2. TOCリンクを解析
   const tocLinks = parseTocLinks(tocHtml, entry.tocFormat, entry.tocPath);
+
+  // 「第◯条関係」形式（通則法・徴収法）は条ごとのページの中の連番で探す
+  if (entry.tocFormat === 'jo-kankei') {
+    return { tsutatsuName: name, entry: await getJoKankeiEntry(name, tocLinks, params.number, entry.encoding) };
+  }
 
   // 3. 通達番号から該当ページを特定
   const pageHref = findPageForNumber(tocLinks, params.number);
@@ -143,4 +149,41 @@ async function searchNearbyPages(
   }
 
   return null;
+}
+
+/**
+ * 「第◯条関係」形式の通達から1件取る（国税通則法基本通達・国税徴収法基本通達）
+ */
+async function getJoKankeiEntry(
+  name: string,
+  tocLinks: TsutatsuTocLink[],
+  number: string,
+  encoding: 'shift_jis' | 'utf-8'
+): Promise<TsutatsuEntry> {
+  const parsed = splitJoKankeiNumber(number);
+  if (!parsed) {
+    throw new NotFoundError(
+      `${name} の番号 "${number}" を読めませんでした。\n\nこの通達は条ごとの連番です。「60-2」（第60条関係の2）、「第60条関係2」、「63-3-2」、条全体なら「60」のように指定してください。`
+    );
+  }
+  const pages = [...new Set(tocLinks.filter(l => l.articleKey === parsed.key).map(l => l.href))];
+  if (pages.length === 0) {
+    const keys = [...new Set(tocLinks.map(l => l.articleKey).filter((k): k is string => !!k))];
+    throw new NotFoundError(
+      `${name} に${joLabel(parsed.key)}はありません（収録されていない条か、番号の書き方が違います）。\n\n収録されている条: ${keys.map(joLabel).join('、')}\n\n個別通達（例: 延滞税の計算期間の特例規定の取扱いについて）は get_tsutatsu の対象外です。`
+    );
+  }
+  for (const href of pages) {
+    const html = await fetchNtaPage(href, encoding);
+    const found = extractJoKankeiEntry(html, parsed.key, parsed.item, getNtaUrl(href));
+    if (found) return found;
+  }
+  throw new NotFoundError(
+    `${name} ${joLabel(parsed.key)} に ${parsed.item} が見つかりませんでした。\n\nlist_tsutatsu で section に「${parsed.key}-」を指定すると、この条の項目を確かめられます。`
+  );
+}
+
+/** "151の2" → "第151条の2関係"、"60" → "第60条関係" */
+function joLabel(key: string): string {
+  return key.includes('の') ? `第${key.replace('の', '条の')}関係` : `第${key}条関係`;
 }
