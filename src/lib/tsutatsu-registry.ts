@@ -65,9 +65,11 @@ export const TSUTATSU_REGISTRY: Record<string, TsutatsuRegistryEntry> = {
 
   // --- 基本通達（Priority 2） ---
   '国税通則法基本通達': {
-    tocPath: '/law/tsutatsu/kihon/tsusoku/00.htm',
+    // 00.htm は制定文。目次は mokuji.htm（番号は「第60条関係 2」のような条ごとの連番）
+    tocPath: '/law/tsutatsu/kihon/tsusoku/mokuji.htm',
     encoding: 'shift_jis',
     baseUrl: 'https://www.nta.go.jp',
+    tocFormat: 'jo-kankei',
   },
   '印紙税法基本通達': {
     tocPath: '/law/tsutatsu/kihon/inshi/mokuji.htm',
@@ -94,9 +96,11 @@ export const TSUTATSU_REGISTRY: Record<string, TsutatsuRegistryEntry> = {
     tocFormat: 'sochiho-li',
   },
   '国税徴収法基本通達': {
+    // 番号は「第47条関係 24-2」のような条ごとの連番
     tocPath: '/law/tsutatsu/kihon/chosyu/index.htm',
     encoding: 'shift_jis',
     baseUrl: 'https://www.nta.go.jp',
+    tocFormat: 'jo-kankei',
   },
   '酒税法基本通達': {
     tocPath: '/law/tsutatsu/kihon/sake/01.htm',
@@ -152,8 +156,10 @@ export function resolveTsutatsuName(input: string): {
   name: string;
   entry: TsutatsuRegistryEntry | null;
 } {
-  const alias = TSUTATSU_ALIAS[input];
-  const name = alias ?? input;
+  // 「措通(法人税)」のような半角カッコ・前後の空白も受け付ける
+  const key = input.trim().replace(/\(/g, '（').replace(/\)/g, '）');
+  const alias = TSUTATSU_ALIAS[key];
+  const name = alias ?? key;
   const entry = TSUTATSU_REGISTRY[name] ?? null;
   return { name, entry };
 }

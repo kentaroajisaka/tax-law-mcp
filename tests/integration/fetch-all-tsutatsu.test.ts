@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { resolveTsutatsuName, TSUTATSU_REGISTRY } from '../../src/lib/tsutatsu-registry.js';
 import { fetchTsutatsuToc, fetchNtaPage, getNtaUrl } from '../../src/lib/tsutatsu-client.js';
 import { parseTocLinks, findPageForNumber, extractTsutatsuEntry, getCandidatePages } from '../../src/lib/tsutatsu-parser.js';
+import { getTsutatsu } from '../../src/lib/services/tsutatsu-service.js';
 
 /**
  * 通達を実際に取得するヘルパー（get-tsutatsu.ts のフォールバックロジックを完全再現）
@@ -213,6 +214,24 @@ describe.sequential('全通達の実NTA取得テスト', () => {
     const tocHtml = await fetchTsutatsuToc(entry!.tocPath, entry!.encoding);
     const tocLinks = parseTocLinks(tocHtml, entry!.tocFormat, entry!.tocPath);
     expect(tocLinks.length).toBeGreaterThan(0);
+  }, 30000);
+
+  // Issue #15: 「第◯条関係」形式の2通達は、条ごとの連番で取る
+  it.each([
+    ['通法基通', '60-2', '完納する日'],
+    ['通法基通', '63-3-2', '軽減又は免除'],
+    ['徴基通', '47-24-2', '代位行使'],
+    ['徴基通', '第151条の2関係7', '猶予'],
+  ])('%s %s を取得できる', async (name, number, word) => {
+    const r = await getTsutatsu({ tsutatsuName: name, number });
+    expect(r.entry.caption + r.entry.body).toContain(word);
+  }, 30000);
+
+  // Issue #11: 措通（法人税編）の款付き番号
+  it.each([['61の4(1)-1', '交際費等'], ['61の4(2)-1', '資本金']])('措通（法人税）%s を取得できる', async (number, word) => {
+    const r = await getTsutatsu({ tsutatsuName: '措通(法人税)', number });
+    expect(r.entry.body).toContain(word);
+    expect(r.entry.url).toContain('08_61_4');
   }, 30000);
 
   it('酒税法基本通達 — TOC取得成功', async () => {

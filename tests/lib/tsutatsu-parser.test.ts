@@ -428,3 +428,68 @@ describe('extractTsutatsuEntry — HTMLコメント', () => {
     expect(e!.body).not.toContain('<!--');
   });
 });
+
+// --- Issue #11: 措置法通達（法人税編）の款・カッコ付き番号 ---
+
+describe('措置法通達（法人税編）のカッコ付き番号（Issue #11）', () => {
+  const toc = `
+<p class="indent2"><a href="/law/tsutatsu/kobetsu/hojin/sochiho/750214/05/05_60_2.htm">第61条《国家戦略特別区域における指定法人の課税の特例》関係</a></p>
+<!-- <p class="indent2"><a href="05/05_61.htm">第61条　《旧》関係</a></p> -->
+<p class="indent2"><a href="/law/tsutatsu/kobetsu/hojin/sochiho/750214/07/07_61_2.htm">第61条の2《農業経営基盤強化準備金》関係</a></p>
+<p class="indent2">第61条の4《交際費等の損金不算入》関係</p>
+<p class="indent3"><a href="/law/tsutatsu/kobetsu/hojin/sochiho/750214/08/08_61_4a.htm">第1款　交際費等の範囲</a></p>
+<p class="indent3"><a href="/law/tsutatsu/kobetsu/hojin/sochiho/750214/08/08_61_4b.htm">第2款　損金不算入額の計算</a></p>
+<p class="indent1"><strong>第9章　土地の譲渡等がある場合の特別税率</strong></p>
+<p class="indent2"><a href="/law/tsutatsu/kobetsu/hojin/sochiho/750214/09/09_62.htm">第62条《使途秘匿金》関係</a></p>`;
+
+  it('款のリンクに直前の見出しの条番号を引き継ぐ', () => {
+    const links = parseTocLinks(toc, 'sochiho-article');
+    const kan = links.filter(l => l.href.includes('08_61_4'));
+    expect(kan.map(l => l.text)).toEqual(['第61条の4 第1款　交際費等の範囲', '第61条の4 第2款　損金不算入額の計算']);
+    expect(kan.every(l => l.articleKey === '61の4')).toBe(true);
+    // コメントの中の旧リンクは拾わない
+    expect(links.some(l => l.href.includes('05_61.htm'))).toBe(false);
+    // 条のリンクが来たら見出しの引き継ぎは切れる
+    expect(links.find(l => l.href.includes('09_62.htm'))?.articleKey).toBe('62');
+  });
+
+  it('「61の4(1)-1」を第61条ではなく第61条の4の第1款に当てる', () => {
+    const links = parseTocLinks(toc, 'sochiho-article');
+    expect(findPageForNumber(links, '61の4(1)-1')).toContain('08_61_4a.htm');
+    expect(findPageForNumber(links, '61の4（2）-1')).toContain('08_61_4b.htm');
+    expect(findPageForNumber(links, '61の2-1')).toContain('07_61_2.htm');
+  });
+
+  it('同じ条の別の款を候補ページに入れる', () => {
+    const links = parseTocLinks(toc, 'sochiho-article');
+    expect(getCandidatePages(links, '61の4(1)-1').slice(0, 2)).toEqual([
+      '/law/tsutatsu/kobetsu/hojin/sochiho/750214/08/08_61_4a.htm',
+      '/law/tsutatsu/kobetsu/hojin/sochiho/750214/08/08_61_4b.htm',
+    ]);
+  });
+
+  const page = `<h2>交際費等の意義</h2>
+<p><strong>61の4(1)−1</strong>　措置法第61条の4第6項に規定する「交際費等」とは……</p>
+<p><strong>61の4(1)−2</strong>　次のような費用は……</p>
+<p><strong>61の4（1）－22</strong>　「得意先、仕入先その他事業に関係のある者等」には……</p>`;
+
+  it('番号のカッコを正規表現のグループにせず、半角・全角どちらでも一致させる', () => {
+    const e1 = extractTsutatsuEntry(page, '61の4(1)-1', 'u');
+    expect(e1?.body).toContain('「交際費等」とは');
+    // 次のエントリ（61の4(1)−2）の手前で切る
+    expect(e1?.body).not.toContain('次のような費用');
+    expect(extractTsutatsuEntry(page, '61の4(1)-22', 'u')?.body).toContain('得意先');
+    // 全角ダッシュの次のエントリ（61の4（1）－22）の手前でも切る
+    expect(extractTsutatsuEntry(page, '61の4(1)-2', 'u')?.body).not.toContain('得意先');
+    expect(extractTsutatsuEntry(page, '61の4（1）-1', 'u')?.body).toContain('「交際費等」とは');
+  });
+});
+
+describe('extractTsutatsuEntry — 次のエントリの区切り（レビューの指摘）', () => {
+  it('分割タグ（<strong>36</strong><strong>－15</strong>）と「ー」の次エントリの手前で切る', () => {
+    const html = `<p><strong>36－1</strong>第一本文</p><p><strong>36</strong><strong>－15</strong>第二本文</p>`;
+    expect(extractTsutatsuEntry(html, '36-1', 'u')?.body).not.toContain('第二本文');
+    const html2 = `<p><strong>61の4(1)−2</strong>本文A</p><p><strong>61の4(1)ー22</strong>本文B</p>`;
+    expect(extractTsutatsuEntry(html2, '61の4(1)-2', 'u')?.body).not.toContain('本文B');
+  });
+});

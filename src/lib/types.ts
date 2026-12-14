@@ -70,7 +70,7 @@ export interface TsutatsuRegistryEntry {
   /** 基本URL */
   baseUrl: string;
   /** TOCのHTML形式ヒント。省略時は 'kihon' */
-  tocFormat?: 'kihon' | 'sochiho-li' | 'sochiho-p' | 'sochiho-article';
+  tocFormat?: 'kihon' | 'sochiho-li' | 'sochiho-p' | 'sochiho-article' | 'jo-kankei';
 }
 
 /** 通達の解析結果 */
@@ -105,6 +105,12 @@ export interface TsutatsuTocLink {
   parentArticlePrefix?: string;
   /** TOCから直接取得した通達番号（例: "33-1", "69の4-1"） */
   tsutatsuNumber?: string;
+  /**
+   * 枝番まで含めた条番号（例: "61の4"）。措置法通達（法人税編）で使う。
+   * 款ごとのリンク（「第1款　交際費等の範囲」）には、直前のリンク無し見出し
+   * 「第61条の4《…》関係」の条番号を引き継ぐ。
+   */
+  articleKey?: string;
 }
 
 /** 裁決事例（KFS）の型 */

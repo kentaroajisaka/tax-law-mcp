@@ -19,6 +19,8 @@ export function stripTags(html: string): string {
     .replace(/&emsp;/g, '\u3000')
     .replace(/&ensp;/g, ' ')
     .replace(/&thinsp;/g, '')
+    .replace(/&laquo;/g, '«')
+    .replace(/&raquo;/g, '»')
     .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)))
     .replace(/&#x([0-9a-fA-F]+);/g, (_, code) => String.fromCharCode(parseInt(code, 16)));
 }
