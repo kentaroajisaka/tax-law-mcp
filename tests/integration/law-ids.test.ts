@@ -13,7 +13,7 @@ describe('LAW_ID_MAP の law_id 実在確認', () => {
   const entries = Object.entries(LAW_ID_MAP);
 
   it.each(entries)('%s (%s) が e-Gov に存在する', async (lawName, lawId) => {
-    const res = await fetch(`https://laws.e-gov.go.jp/api/2/law_data/${lawId}`, {
+    const res = await fetch(`https://laws.e-gov.go.jp/api/2/law_data/${lawId}?response_format=json`, {
       headers: { Accept: 'application/json' },
     });
     let title = '';

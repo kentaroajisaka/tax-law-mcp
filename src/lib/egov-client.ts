@@ -6,7 +6,7 @@
  */
 
 import { lawDataCache, lawSearchCache } from './cache.js';
-import type { EgovLawSearchResult, EgovLawData, EgovKeywordSearchItem } from './types.js';
+import type { EgovLawSearchResult, EgovLawData, EgovKeywordSearchItem, EgovNode } from './types.js';
 import { resolveLawName } from './law-registry.js';
 import { extractLawTitle } from './egov-parser.js';
 import { NotFoundError } from './errors.js';
@@ -158,16 +158,18 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
 
   // e-Gov API v2 から取得
   await rateLimit();
-  const url = `${EGOV_API_BASE}/law_data/${lawId}`;
+  // response_format=json を明示する。付けないと、Accept: application/json でも XML が返ることがある
+  // （2026-12-14 地方税法。gzip で取ったときだけ XML になった。e-Gov 側のキャッシュの違いとみられる）
+  const url = `${EGOV_API_BASE}/law_data/${lawId}?response_format=json`;
   const res = await fetch(url, {
     headers: { 'Accept': 'application/json' },
   });
 
   let data: EgovLawData;
   if (res.ok) {
-    data = (await res.json()) as EgovLawData;
+    data = lawDataFromBody(await res.text(), lawId);
   } else if (res.status === 404) {
-    // /law_data が特定の法令だけ 404 を返すことがある（2026-12-14 法人税法施行令）。
+    // /law_data が特定の法令だけ 404 を返すことがある（2026-12-14 法人税法施行令。JSON だけ 404 で XML は取れる）。
     // 同じ法令の XML 版（/law_file/xml）で取り直す。
     data = await fetchLawDataFromXml(lawId);
   } else {
@@ -178,6 +180,31 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
   lawDataCache.set(lawId, JSON.stringify(data));
 
   return { data, lawId, lawTitle: extractLawTitle(data) };
+}
+
+/**
+ * /law_data の本文を EgovLawData にする。JSON のはずだが XML が返ってきたときも読む。
+ */
+function lawDataFromBody(body: string, lawId: string): EgovLawData {
+  const head = body.trimStart();
+  if (head.startsWith('{')) return JSON.parse(head) as EgovLawData;
+  if (head.startsWith('<')) return lawDataFromXml(head, lawId);
+  throw new Error(`e-Gov API の応答を読めません (law_id: ${lawId})`);
+}
+
+/**
+ * 法令XMLを EgovLawData にする。/law_file/xml の <Law> そのものと、
+ * /law_data の XML 版 <law_data_response>（中の law_full_text に <Law>）の両方を受け付ける。
+ */
+function lawDataFromXml(xml: string, lawId: string): EgovLawData {
+  const root = parseLawXml(xml);
+  let law: EgovNode | undefined = root.tag === 'Law' ? root : undefined;
+  if (!law && root.tag === 'law_data_response') {
+    const full = root.children?.find((c): c is EgovNode => typeof c !== 'string' && c.tag === 'law_full_text');
+    law = full?.children?.find((c): c is EgovNode => typeof c !== 'string' && c.tag === 'Law');
+  }
+  if (!law) throw new Error(`e-Gov の法令XMLの形が想定と違います（根が <${root.tag}>）`);
+  return { law_info: lawInfoFromXml(law, lawId), law_full_text: law };
 }
 
 /**
@@ -195,9 +222,7 @@ async function fetchLawDataFromXml(lawId: string): Promise<EgovLawData> {
     }
     throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
   }
-  const law = parseLawXml(await res.text());
-  if (law.tag !== 'Law') throw new Error(`e-Gov の法令XMLの形が想定と違います（根が <${law.tag}>）`);
-  return { law_info: lawInfoFromXml(law, lawId), law_full_text: law };
+  return lawDataFromXml(await res.text(), lawId);
 }
 
 /**

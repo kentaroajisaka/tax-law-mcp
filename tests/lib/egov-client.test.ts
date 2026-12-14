@@ -95,7 +95,7 @@ describe('fetchLawData — law_id 直接指定', () => {
     expect(result.lawId).toBe('405AC0000000088');
     expect(result.lawTitle).toBe('行政手続法');
     // law_data を1回叩くだけ。/laws?keyword=... の検索は発生しない
-    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/405AC0000000088']);
+    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/405AC0000000088?response_format=json']);
   });
 
   it('日本国憲法 (321CONSTITUTION) も law_id として直接取得できる', async () => {
@@ -104,7 +104,7 @@ describe('fetchLawData — law_id 直接指定', () => {
     const result = await fetchLawData('321CONSTITUTION');
 
     expect(result.lawId).toBe('321CONSTITUTION');
-    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/321CONSTITUTION']);
+    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/321CONSTITUTION?response_format=json']);
   });
 
   it('府省令の law_id (M形式) も直接取得できる', async () => {
@@ -113,7 +113,7 @@ describe('fetchLawData — law_id 直接指定', () => {
     const result = await fetchLawData('340M50000040011');
 
     expect(result.lawId).toBe('340M50000040011');
-    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/340M50000040011']);
+    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/340M50000040011?response_format=json']);
   });
 
   it('プリセット登録済みの法令名は従来どおり law_id に解決される', async () => {
@@ -122,7 +122,7 @@ describe('fetchLawData — law_id 直接指定', () => {
     const result = await fetchLawData('所得税法');
 
     expect(result.lawId).toBe('340AC0000000033');
-    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/340AC0000000033']);
+    expect(urls).toEqual(['https://laws.e-gov.go.jp/api/2/law_data/340AC0000000033?response_format=json']);
   });
 
   it('law_id 形式でない未知の法令名は従来どおりキーワード検索に回る', async () => {
@@ -158,7 +158,7 @@ describe('fetchLawData — law_id 直接指定', () => {
     );
     // law_data が 404 なら XML 版も確かめ、両方 404 のときだけ「見つかりません」にする
     expect(urls).toEqual([
-      'https://laws.e-gov.go.jp/api/2/law_data/999ZZ0000000000',
+      'https://laws.e-gov.go.jp/api/2/law_data/999ZZ0000000000?response_format=json',
       'https://laws.e-gov.go.jp/api/2/law_file/xml/999ZZ0000000000',
     ]);
   });
@@ -186,13 +186,24 @@ describe('fetchLawData — law_id 直接指定', () => {
     expect(result.lawTitle).toBe('法人税法施行令');
     expect(result.data.law_info.law_num).toBe('昭和四十年政令第九十七号');
     expect(urls).toEqual([
-      'https://laws.e-gov.go.jp/api/2/law_data/340CO0000000097',
+      'https://laws.e-gov.go.jp/api/2/law_data/340CO0000000097?response_format=json',
       'https://laws.e-gov.go.jp/api/2/law_file/xml/340CO0000000097',
     ]);
     const { extractArticle } = await import('../../src/lib/egov-parser.js');
     const art = extractArticle(result.data, '1');
     // 実体参照は戻し、全角空白は本文として残す
     expect(JSON.stringify(art)).toContain('この政令において「国内」&「国外」とは、　次による。');
+  });
+
+  it('law_data が JSON でなく XML（law_data_response）を返しても読む（2026-12-14 地方税法）', async () => {
+    const xml = `<law_data_response><attached_files_info/><law_info><law_id>325AC0000000226</law_id></law_info>
+<law_full_text><Law Era="Showa" LawType="Act"><LawNum>昭和二十五年法律第二百二十六号</LawNum><LawBody><LawTitle>地方税法</LawTitle></LawBody></Law></law_full_text></law_data_response>`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(xml, { status: 200, headers: { 'Content-Type': 'application/xml' } })));
+
+    const result = await fetchLawData('325AC0000000226');
+
+    expect(result.lawTitle).toBe('地方税法');
+    expect(result.data.law_full_text.tag).toBe('Law');
   });
 
   it('e-Gov 実 API からも law_id 直接指定で取得できる', async () => {
@@ -267,7 +278,7 @@ describe('fetchLawData — 法令名の解決', () => {
     const result = await fetchLawData('社会保険労務士法施行令');
 
     expect(result.lawId).toBe('343CO0000000327');
-    expect(urls[1]).toBe('https://laws.e-gov.go.jp/api/2/law_data/343CO0000000327');
+    expect(urls[1]).toBe('https://laws.e-gov.go.jp/api/2/law_data/343CO0000000327?response_format=json');
   });
 
   it('e-Gov に登録された略称の完全一致でも解決する', async () => {
