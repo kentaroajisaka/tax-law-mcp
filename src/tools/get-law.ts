@@ -6,6 +6,7 @@ import {
   listSuppl,
   getSupplProvision,
   formatVersionNote,
+  formatAsofNote,
 } from '../lib/services/law-service.js';
 
 export function registerGetLawTool(server: McpServer) {
@@ -78,7 +79,7 @@ export function registerGetLawTool(server: McpServer) {
             content: [{
               type: 'text' as const,
               text: `# ${result.lawTitle} — 附則一覧（${filter ? `「${filter}」で絞り込み ${result.items.length}件／全${result.total}件` : `${result.items.length}件`}）\n\n` +
-                `取り方: get_law に supplementary（改正法の法令番号）と article（条番号）を渡す。\n\n${body}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+                `取り方: get_law に supplementary（改正法の法令番号）と article（条番号）を渡す。\n\n${body}${args.asof ? `\n\n${formatAsofNote(args.asof)}` : ''}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
             }],
           };
         }
@@ -102,7 +103,7 @@ export function registerGetLawTool(server: McpServer) {
           return {
             content: [{
               type: 'text' as const,
-              text: `# ${result.lawTitle} 附則（${label}${result.extract ? '・抄' : ''}）${artDisp}\n\n${result.text}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+              text: `# ${result.lawTitle} 附則（${label}${result.extract ? '・抄' : ''}）${artDisp}\n\n${result.text}${args.asof ? `\n\n${formatAsofNote(args.asof)}` : ''}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
             }],
           };
         }
@@ -112,7 +113,7 @@ export function registerGetLawTool(server: McpServer) {
           return {
             content: [{
               type: 'text' as const,
-              text: `# ${result.lawTitle} — 目次\n\n${result.toc}\n\n（目次は本則と別表。経過措置・特例は附則にある: format="suppl" と supplementary="平成28年" 等で附則一覧を絞り込み、supplementary＋article で条文を取る）\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+              text: `# ${result.lawTitle} — 目次\n\n${result.toc}\n\n（目次は本則と別表。経過措置・特例は附則にある: format="suppl" と supplementary="平成28年" 等で附則一覧を絞り込み、supplementary＋article で条文を取る）${args.asof ? `\n\n${formatAsofNote(args.asof)}` : ''}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
             }],
           };
         }
@@ -142,7 +143,7 @@ export function registerGetLawTool(server: McpServer) {
           return {
             content: [{
               type: 'text' as const,
-              text: `# ${result.lawTitle} ${result.article}${itemDisp}\n${result.articleCaption ? `${result.articleCaption}\n` : ''}\n${result.text}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+              text: `# ${result.lawTitle} ${result.article}${itemDisp}\n${result.articleCaption ? `${result.articleCaption}\n` : ''}\n${result.text}\n\n${formatVersionNote(result.version, undefined)}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
             }],
           };
         }

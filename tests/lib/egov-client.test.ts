@@ -507,7 +507,7 @@ describe('fetchArticleSnapshot（版ごとの1条）', () => {
     const urls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
       urls.push(String(input));
-      return new Response(JSON.stringify({ law_full_text: { tag: 'Article', attr: { Num: '30' }, children: [] } }), { status: 200 });
+      return new Response(JSON.stringify({ law_full_text: { tag: 'Article', attr: { Num: '42_4' }, children: [] } }), { status: 200 });
     }));
     await fetchArticleSnapshot('rev3', '42_4');
     expect(urls).toEqual([

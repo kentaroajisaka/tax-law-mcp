@@ -6,6 +6,7 @@ import {
   listSuppl,
   getSupplProvision,
   formatVersionNote,
+  formatAsofNote,
 } from '../src/lib/services/law-service.js';
 
 async function handler(req: VercelRequest, res: VercelResponse) {
@@ -48,7 +49,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
             })
             .join('\n');
     return res.status(200).json({
-      result: `# ${result.lawTitle} — 附則一覧（${filter ? `「${filter}」で絞り込み ${result.items.length}件／全${result.total}件` : `${result.items.length}件`}）\n\n${body}`,
+      result: `# ${result.lawTitle} — 附則一覧（${filter ? `「${filter}」で絞り込み ${result.items.length}件／全${result.total}件` : `${result.items.length}件`}）\n\n${body}${asof ? `\n\n${formatAsofNote(asof)}` : ''}`,
       source: 'e-Gov法令検索',
       url: result.egovUrl,
     });
@@ -58,7 +59,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   if (format === 'toc') {
     const result = await getLawToc({ lawName, asof });
     return res.status(200).json({
-      result: `# ${result.lawTitle} — 目次\n\n${result.toc}`,
+      result: `# ${result.lawTitle} — 目次\n\n${result.toc}${asof ? `\n\n${formatAsofNote(asof)}` : ''}`,
       source: 'e-Gov法令検索',
       url: result.egovUrl,
     });
@@ -80,7 +81,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     const label = result.amendLawNum ?? '制定時附則';
     const artDisp = article ? ` 第${article.replace(/_/g, 'の')}条` : '';
     return res.status(200).json({
-      result: `# ${result.lawTitle} 附則（${label}${result.extract ? '・抄' : ''}）${artDisp}\n\n${result.text}`,
+      result: `# ${result.lawTitle} 附則（${label}${result.extract ? '・抄' : ''}）${artDisp}\n\n${result.text}${asof ? `\n\n${formatAsofNote(asof)}` : ''}`,
       source: 'e-Gov法令検索',
       url: result.egovUrl,
     });

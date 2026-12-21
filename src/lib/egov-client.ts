@@ -146,6 +146,11 @@ export async function resolveLawId(lawNameOrId: string): Promise<string> {
   );
 }
 
+/** 日本時間の今日（YYYY-MM-DD） */
+export function todayInJapan(now: Date = new Date()): string {
+  return new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 /** law_data・law_file に付ける asof の問い合わせ（先頭に &）。asof が無ければ空 */
 function asofQuery(asof?: string): string {
   return asof ? `&asof=${encodeURIComponent(asof)}` : '';
@@ -161,8 +166,9 @@ export async function fetchLawData(lawNameOrId: string, asof?: string): Promise<
 }> {
   const lawId = await resolveLawId(lawNameOrId);
 
-  // キャッシュチェック（版の指定日ごとに分ける）
-  const cacheKey = asof ? `${lawId}|${asof}` : lawId;
+  // キャッシュチェック（版の指定日ごとに分ける）。asof なしは「今日の版」なので日本時間の日付で分け、
+  // 日付をまたいだ後に前日の版を返さないようにする（1月1日・4月1日施行の改正）
+  const cacheKey = `${lawId}|${asof ?? `today:${todayInJapan()}`}`;
   const cached = lawDataCache.get(cacheKey);
   if (cached) {
     const data = JSON.parse(cached) as EgovLawData;
@@ -288,7 +294,9 @@ async function fetchLawDataFallback(lawId: string, asof?: string): Promise<EgovL
  * 法令の改正履歴（版の一覧）を取得する。未施行（UnEnforced）の版も含む。
  */
 export async function fetchLawRevisions(lawId: string): Promise<EgovRevisionInfo[]> {
-  const cached = lawRevisionsCache.get(lawId);
+  // 現行版（CurrentEnforced）は日付で変わるので、日本時間の日付ごとに分ける
+  const cacheKey = `${lawId}|${todayInJapan()}`;
+  const cached = lawRevisionsCache.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
   await rateLimit();
@@ -300,7 +308,7 @@ export async function fetchLawRevisions(lawId: string): Promise<EgovRevisionInfo
   }
   const json = await res.json();
   const revisions = (json.revisions ?? []) as EgovRevisionInfo[];
-  lawRevisionsCache.set(lawId, JSON.stringify(revisions));
+  lawRevisionsCache.set(cacheKey, JSON.stringify(revisions));
   return revisions;
 }
 
@@ -332,8 +340,21 @@ export async function fetchArticleSnapshot(
   );
   let snapshot: string;
   if (res.ok) {
-    const json = await res.json();
-    snapshot = JSON.stringify(json.law_full_text ?? null);
+    // JSON の本文（law_full_text）だけを比べる。XML が返った・本文が欠けたときは比べられないのでエラーにする
+    // （呼び出し側で「確かめられず」になる。両版とも欠けて「変わらない」と誤って言わないため）
+    const body = (await res.text()).trimStart();
+    let full: unknown;
+    try {
+      full = body.startsWith('{') ? (JSON.parse(body) as { law_full_text?: unknown }).law_full_text : undefined;
+    } catch {
+      full = undefined;
+    }
+    // 指定した1条（<Article Num="42_4">）が返ったときだけ比べる。形が違う応答どうしを「変わらない」と言わない
+    const node = full as { tag?: unknown; attr?: { Num?: unknown } } | null | undefined;
+    if (!node || node.tag !== 'Article' || node.attr?.Num !== normalizedArticleNum) {
+      throw new Error(`e-Gov API の1条分の応答を読めません (${revisionId})`);
+    }
+    snapshot = JSON.stringify(full);
   } else if (res.status === 400) {
     // 「要素（elm）に合致する要素が法令本文に存在しません」= その版にはこの条が無い
     const body = await res.text().catch(() => '');

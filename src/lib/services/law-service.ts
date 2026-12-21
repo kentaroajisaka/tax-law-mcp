@@ -117,6 +117,23 @@ function toVersionInfo(r: EgovRevisionInfo | undefined, asof?: string): LawVersi
 }
 
 /**
+ * 本文を XML（law_file）で取ったときなど、応答に版の情報が無いときに版の一覧から当てる。
+ * asof があればその日に施行されている最も新しい版、なければ現行版。取れなければ undefined
+ */
+async function findRevision(lawId: string, asof?: string): Promise<EgovRevisionInfo | undefined> {
+  try {
+    const revisions = await fetchLawRevisions(lawId);
+    if (!asof) return revisions.find((r) => r.current_revision_status === 'CurrentEnforced');
+    return revisions.find((r) => {
+      const date = r.amendment_enforcement_date ?? r.amendment_scheduled_enforcement_date;
+      return !!date && date <= asof;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * 取得した版より後に施行される（された）改正で、この条が変わるかを確かめる。
  * 版ごとに1条だけ（elm 指定、数KB）を取得して直前の版と比べる。
  */
@@ -144,10 +161,13 @@ export async function checkLaterAmendments(
 
   const later: LaterRevision[] = [];
   let prev = snapshots[0];
+  // 間の版が取れなかったときは、その後の版で違いが出ても、どの改正で変わったかは言えない
+  let gap = prev === null;
   targets.forEach((r, i) => {
     const cur = snapshots[i + 1];
     const { date, scheduled } = revisionDate(r);
-    const changed = prev === null || cur === null ? null : prev !== cur;
+    const changed = gap || cur === null ? null : prev !== cur;
+    gap = cur === null;
     later.push({
       revisionId: r.law_revision_id,
       enforcementDate: date,
@@ -185,6 +205,11 @@ function lawLabel(title?: string, num?: string): string {
   return `${title ?? ''}${num ? `（${num}）` : ''}`;
 }
 
+/** 目次・附則のように版の詳しい情報を付けない出力で、asof を指定したことを示す一行（指定なしは空） */
+export function formatAsofNote(asof: string | undefined): string {
+  return asof ? `【版】asof=${asof} の時点で施行されている版` : '';
+}
+
 /**
  * 版の情報と後の改正の注記を、条文の後ろに付ける文章にする（MCP と REST で共用）
  */
@@ -192,7 +217,10 @@ export function formatVersionNote(
   version: LawVersionInfo | undefined,
   amendments: AmendmentCheck | undefined,
 ): string {
-  if (!version) return '';
+  if (!version) {
+    // 本文を XML で取り、版の一覧も取れなかったとき。黙って省かず、版が分からないことを示す
+    return '【版】どの改正までの版かを e-Gov から確かめられませんでした。後の改正でこの条が変わるかも確かめていません。';
+  }
   const lines: string[] = [];
   const status = version.status ? STATUS_LABEL[version.status] ?? version.status : '';
   const by = lawLabel(version.amendmentLawTitle, version.amendmentLawNum);
@@ -206,7 +234,9 @@ export function formatVersionNote(
     const changed = amendments.later.filter((r) => r.changed === true);
     const unknown = amendments.later.filter((r) => r.changed === null);
     const total = amendments.later.length + amendments.unchecked;
-    if (total === 0) {
+    if (total === 0 && amendments.error) {
+      lines.push('【この版より後の改正】確かめられませんでした。');
+    } else if (total === 0) {
       lines.push('【この版より後の改正】ありません（e-Gov に収録されている範囲）。');
     } else if (changed.length === 0 && unknown.length === 0 && amendments.unchecked === 0) {
       lines.push(`【この版より後の改正】${total}件ありますが、いずれもこの条を変えません。`);
@@ -311,6 +341,8 @@ export async function getLawArticle(params: {
       text: appdx.text,
       egovUrl,
       isAppendix: true,
+      // 別表は条ごとの比較（elm=MainProvision-Article_N）ができないので、版の情報だけ付ける
+      version: toVersionInfo(data.revision_info ?? (await findRevision(lawId, params.asof)), params.asof),
     };
   }
 
@@ -335,7 +367,7 @@ export async function getLawArticle(params: {
     );
   }
 
-  const version = toVersionInfo(data.revision_info, params.asof);
+  const version = toVersionInfo(data.revision_info ?? (await findRevision(lawId, params.asof)), params.asof);
   let amendments: AmendmentCheck | undefined;
   if (version && params.checkAmendments !== false) {
     try {
