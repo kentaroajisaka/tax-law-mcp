@@ -67,6 +67,8 @@ export interface TsutatsuRegistryEntry {
   tocPath: string;
   /** 「一部改正通達」一覧ページのパス（改正履歴の突き合わせに使う） */
   kaiseiPath?: string;
+  /** 改正通達が複数の通達集をまとめて直すとき、この通達集の部分の標題に含まれる語 */
+  kaiseiSection?: string;
   /** エンコーディング */
   encoding: 'shift_jis' | 'utf-8';
   /** 基本URL */

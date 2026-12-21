@@ -24,6 +24,8 @@ export interface AnnotationGroup {
   numbers: string[];
   /** 「追加」（新設）か */
   added: boolean;
+  /** 法基通・措通（法人税編）の注記の「二十二」のような、改正通達の中の項目番号 */
+  items?: string[];
 }
 
 /** 一部改正通達の一覧の1件 */
@@ -44,6 +46,17 @@ export interface KaiseiNotice {
   /** 適用時期の文（「…以後に…適用する」など） */
   application?: string;
   pdfs: { url: string; title: string }[];
+  /** 複数の通達集をまとめて直す改正通達の、通達集ごとのページ（「第2　租税特別措置法関係通達（法人税編）関係」など） */
+  sections?: { url: string; title: string }[];
+}
+
+/** 改正通達のうち、この通達集を直した部分 */
+export interface KaiseiSection {
+  url: string;
+  title: string;
+  /** 注記の項目番号（「四十三」など）に当たる新旧対照表 */
+  pdf?: string;
+  item?: string;
 }
 
 export interface TsutatsuHistory {
@@ -53,6 +66,8 @@ export interface TsutatsuHistory {
   latest?: AnnotationGroup;
   /** 最終改正に当たる改正通達（突き合わせできたとき） */
   latestNotice?: KaiseiIndexEntry & Partial<KaiseiNotice>;
+  /** 最終改正の改正通達のうち、この通達集の部分（まとめて直す改正通達のとき） */
+  latestSection?: KaiseiSection;
   /** この通達集の一部改正通達のうち最新のもの */
   newestInIndex?: KaiseiIndexEntry;
   /** 一覧ページの URL */
@@ -92,6 +107,7 @@ export function parseRevisionAnnotations(body: string): AnnotationGroup[] {
     // 区切りは「、」（所基通・措通）と「・」（評基通）。
     // 法基通・消基通は「平19年課法2－3「二十二」…により改正」、評基通は「平3課評2－4外」の形
     for (const rawTok of inner.split(/[、,，・]/)) {
+      const item = rawTok.match(/「([^」]+)」/)?.[1];
       let tok = rawTok.replace(/「[^」]*」/g, '');
       let added = false;
       if (tok.endsWith('追加')) {
@@ -115,6 +131,7 @@ export function parseRevisionAnnotations(body: string): AnnotationGroup[] {
       }
       if (!current) continue;
       if (NUMBER_RE.test(tok)) current.numbers.push(tok);
+      if (item) (current.items ??= []).push(item);
       if (added) current.added = true;
     }
     if (parsed.length === 0) continue;
@@ -223,13 +240,59 @@ export async function fetchKaiseiNotice(url: string): Promise<KaiseiNotice> {
   while ((m = re.exec(html)) !== null) {
     pdfs.push({ url: resolveHref(m[1], url), title: stripTags(m[2]).replace(/\s+/g, ' ').trim() });
   }
+  // 通達集ごとのページ（同じディレクトリの .htm で、標題が「…関係」）
+  const sections: { url: string; title: string }[] = [];
+  const dir = new URL('.', url).toString();
+  const secRe = /<a[^>]+href="([^"#]+\.htm)"[^>]*>([\s\S]*?)<\/a>/gi;
+  while ((m = secRe.exec(html)) !== null) {
+    const secUrl = resolveHref(m[1], url);
+    const title = stripTags(m[2]).replace(/\s+/g, ' ').trim();
+    if (secUrl === url || !secUrl.startsWith(dir) || !/関係$/.test(title)) continue;
+    if (!sections.some((x) => x.url === secUrl)) sections.push({ url: secUrl, title });
+  }
   return {
     url,
     numbers,
     purpose: purposeM?.[1].trim(),
     application: applyM?.[1].trim(),
     pdfs,
+    sections,
   };
+}
+
+/**
+ * 通達集ごとのページの表（番号・項目・PDF）から、項目番号に当たる新旧対照表を探す。
+ * PDF の欄は rowspan で複数の項目にまたがるので、上の行から引き継ぐ。
+ */
+export function findSectionPdf(html: string, pageUrl: string, item: string): string | undefined {
+  const want = normalizeWidth(item);
+  let currentPdf: string | undefined;
+  for (const row of html.split(/<tr[\s>]/i).slice(1)) {
+    const pdf = row.match(/<a[^>]+href="([^"]+\.pdf)"/i)?.[1];
+    if (pdf) currentPdf = resolveHref(pdf, pageUrl);
+    const first = row.match(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/i)?.[1];
+    if (first !== undefined && normalizeWidth(stripTags(first)) === want) return currentPdf;
+  }
+  return undefined;
+}
+
+/** 改正通達から、この通達集を直した部分のページを探す */
+async function matchSection(
+  notice: Partial<KaiseiNotice>,
+  sectionKeyword: string,
+  item: string | undefined,
+): Promise<KaiseiSection | undefined> {
+  const sec = notice.sections?.find((x) => normalizeWidth(x.title).includes(normalizeWidth(sectionKeyword)));
+  if (!sec) return undefined;
+  const result: KaiseiSection = { ...sec, item };
+  if (item) {
+    try {
+      result.pdf = findSectionPdf(await fetchNtaText(sec.url), sec.url, item);
+    } catch {
+      // ページが取れなくても、部分のページへのリンクは示す
+    }
+  }
+  return result;
 }
 
 /** 一覧から、注記のまとまりに当たる改正通達を探す */
@@ -276,6 +339,8 @@ export async function buildTsutatsuHistory(
   body: string,
   kaiseiPath: string | undefined,
   number?: string,
+  /** まとめて直す改正通達の中で、この通達集の部分の標題に含まれる語（例: "租税特別措置法関係通達（法人税編）"） */
+  kaiseiSection?: string,
 ): Promise<TsutatsuHistory> {
   const groups = parseRevisionAnnotations(trimToOwnEntry(body, number));
   const latest = groups.length > 0 ? groups[groups.length - 1] : undefined;
@@ -289,6 +354,9 @@ export async function buildTsutatsuHistory(
       .filter((e) => e.date)
       .sort((a, b) => (a.date! < b.date! ? 1 : -1))[0];
     if (latest) history.latestNotice = await matchGroup(latest, index);
+    if (history.latestNotice && kaiseiSection && latest) {
+      history.latestSection = await matchSection(history.latestNotice, kaiseiSection, latest.items?.[latest.items.length - 1]);
+    }
   } catch (e) {
     history.error = `一部改正通達の一覧を読めませんでした（${e instanceof Error ? e.message : String(e)}）`;
   }
@@ -316,8 +384,15 @@ export function formatTsutatsuHistory(h: TsutatsuHistory, now: Date = new Date()
       lines.push(`- ${kind}：${n.dateText ?? groupLabel(h.latest)}　${n.title.replace(/[（(][^（）()]*年[^（）()]*日[）)]\s*$/, '')}（${h.latest.numbers.join('・')}）`);
       if (n.purpose) lines.push(`  趣旨：${n.purpose}`);
       if (n.application) lines.push(`  適用：${n.application}`);
-      const table = n.pdfs?.find((p) => /新旧/.test(p.title)) ?? n.pdfs?.[0];
-      if (table) lines.push(`  ${/新旧/.test(table.title) ? '新旧対照表' : '資料'}：${table.url}`);
+      const sec = h.latestSection;
+      if (sec) {
+        lines.push(`  該当部分：${sec.title}${sec.item ? `「${sec.item}」` : ''}　${sec.url}`);
+        if (sec.pdf) lines.push(`  新旧対照表：${sec.pdf}`);
+      }
+      if (!sec?.pdf) {
+        const table = n.pdfs?.find((p) => /新旧/.test(p.title)) ?? n.pdfs?.[0];
+        if (table) lines.push(`  ${/新旧/.test(table.title) ? '新旧対照表' : '資料'}：${table.url}`);
+      }
       lines.push(`  改正通達：${n.url}`);
     } else {
       lines.push(`- ${kind}：${groupLabel(h.latest)}（一部改正通達の一覧で該当を特定できませんでした）`);

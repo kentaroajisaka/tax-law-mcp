@@ -8,7 +8,7 @@ import { fetchTsutatsuToc, fetchNtaPage, getNtaUrl } from '../tsutatsu-client.js
 import { parseTocLinks, findPageForNumber, extractTsutatsuEntry, getCandidatePages, formatTocAsText } from '../tsutatsu-parser.js';
 import { splitJoKankeiNumber, extractJoKankeiEntry } from '../tsutatsu-jo-kankei.js';
 import { NotFoundError, UnsupportedError } from '../errors.js';
-import type { TsutatsuEntry, TsutatsuTocLink } from '../types.js';
+import type { TsutatsuEntry, TsutatsuRegistryEntry, TsutatsuTocLink } from '../types.js';
 import { buildTsutatsuHistory, type TsutatsuHistory } from '../tsutatsu-history.js';
 
 export interface GetTsutatsuResult {
@@ -56,7 +56,12 @@ export async function getTsutatsu(params: {
 
   // 「第◯条関係」形式（通則法・徴収法）は条ごとのページの中の連番で探す
   if (entry.tocFormat === 'jo-kankei') {
-    return { tsutatsuName: name, entry: await getJoKankeiEntry(name, tocLinks, params.number, entry.encoding) };
+    const joEntry = await getJoKankeiEntry(name, tocLinks, params.number, entry.encoding);
+    return {
+      tsutatsuName: name,
+      entry: joEntry,
+      history: await withHistory(params.history, joEntry, entry, params.number),
+    };
   }
 
   // 3. 通達番号から該当ページを特定
@@ -98,19 +103,29 @@ export async function getTsutatsu(params: {
     );
   }
 
-  let history: TsutatsuHistory | undefined;
-  if (params.history !== false) {
-    try {
-      history = await buildTsutatsuHistory(tsutatsuEntry.body, entry.kaiseiPath, params.number);
-    } catch (e) {
-      history = {
-        groups: [],
-        error: `改正履歴を組み立てられませんでした（${e instanceof Error ? e.message : String(e)}）`,
-      };
-    }
-  }
+  return {
+    tsutatsuName: name,
+    entry: tsutatsuEntry,
+    history: await withHistory(params.history, tsutatsuEntry, entry, params.number),
+  };
+}
 
-  return { tsutatsuName: name, entry: tsutatsuEntry, history };
+/** 改正履歴を組み立てる（history=false なら undefined。失敗しても本文は返せるよう error に入れる） */
+async function withHistory(
+  enabled: boolean | undefined,
+  tsutatsuEntry: TsutatsuEntry,
+  registryEntry: TsutatsuRegistryEntry,
+  number: string,
+): Promise<TsutatsuHistory | undefined> {
+  if (enabled === false) return undefined;
+  try {
+    return await buildTsutatsuHistory(tsutatsuEntry.body, registryEntry.kaiseiPath, number, registryEntry.kaiseiSection);
+  } catch (e) {
+    return {
+      groups: [],
+      error: `改正履歴を組み立てられませんでした（${e instanceof Error ? e.message : String(e)}）`,
+    };
+  }
 }
 
 /**

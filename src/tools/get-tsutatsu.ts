@@ -17,7 +17,7 @@ export function registerGetTsutatsuTool(server: McpServer) {
       number: z.string().describe(
         '通達番号。例: "33-6", "2-1-1", "5-1-1", "33-6の2"'
       ),
-      history: z.boolean().optional().describe(
+      history: z.union([z.boolean(), z.string()]).optional().describe(
         '改正履歴（最終改正の日付・新旧対照表）を付ける（既定 true）。false で省略して速くする'
       ),
     },
@@ -26,7 +26,8 @@ export function registerGetTsutatsuTool(server: McpServer) {
         const result = await getTsutatsu({
           tsutatsuName: args.tsutatsu_name,
           number: args.number,
-          history: args.history,
+          // 文字列の "false" で渡されても省略として扱う
+          history: typeof args.history === 'string' ? args.history.trim().toLowerCase() !== 'false' : args.history,
         });
 
         return {

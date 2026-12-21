@@ -4,6 +4,7 @@ import {
   parseJapaneseDate,
   trimToOwnEntry,
   formatTsutatsuHistory,
+  findSectionPdf,
 } from '../../src/lib/tsutatsu-history.js';
 import { getTsutatsu } from '../../src/lib/services/tsutatsu-service.js';
 
@@ -80,5 +81,36 @@ describe('通達の改正履歴（実サイト）', () => {
   it('history=false なら履歴を付けない', async () => {
     const r = await getTsutatsu({ tsutatsuName: '所基通', number: '36-9', history: false });
     expect(r.history).toBeUndefined();
+  }, 60000);
+});
+
+describe('まとめて直す改正通達から通達集の部分を選ぶ', () => {
+  it('注記の項目番号（「四十三」）を残す', () => {
+    const g = parseRevisionAnnotations(
+      '（昭57年直法2－11「十一」、平6年課法2－5「三十一」、令4年課法2－14「四十三」により改正）',
+    );
+    expect(g[g.length - 1].numbers).toEqual(['課法2-14']);
+    expect(g[g.length - 1].items).toEqual(['四十三']);
+  });
+
+  it('rowspan の PDF 欄を下の行へ引き継いで項目番号の新旧対照表を選ぶ', () => {
+    const html = `<table>
+<tr><td class="center">一</td><td>省略用語例</td><td rowspan="2"><a href="pdf/G-H.pdf">PDF</a></td></tr>
+<tr><td class="center">二</td><td>目次</td></tr>
+<tr><td class="center">三十九</td><td>第60条関係</td><td rowspan="2"><a href="/x/pdf/I.pdf">PDF</a></td></tr>
+<tr><td class="center">四十三</td><td>第61条の４関係</td></tr>
+</table>`;
+    const base = 'https://www.nta.go.jp/law/tsutatsu/kihon/hojin/kaisei/2206xx/02.htm';
+    expect(findSectionPdf(html, base, '二')).toBe('https://www.nta.go.jp/law/tsutatsu/kihon/hojin/kaisei/2206xx/pdf/G-H.pdf');
+    expect(findSectionPdf(html, base, '四十三')).toBe('https://www.nta.go.jp/x/pdf/I.pdf');
+    expect(findSectionPdf(html, base, '五十')).toBeUndefined();
+  });
+
+  it('措通（法人税編）は法基通との合同の改正通達のうち措通の部分に結びつく（実サイト）', async () => {
+    const r = await getTsutatsu({ tsutatsuName: '措通（法人税）', number: '61の4(1)-1' });
+    expect(r.history?.indexUrl).toContain('/kobetsu/hojin/sochiho/kaisei/');
+    if (r.history?.latestNotice) {
+      expect(r.history.latestSection?.title).toContain('租税特別措置法関係通達（法人税編）関係');
+    }
   }, 60000);
 });

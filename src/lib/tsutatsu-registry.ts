@@ -15,6 +15,7 @@ export const TSUTATSU_REGISTRY: Record<string, TsutatsuRegistryEntry> = {
   '法人税基本通達': {
     tocPath: '/law/tsutatsu/kihon/hojin/01.htm',
     kaiseiPath: '/law/tsutatsu/kihon/hojin/kaisei/kaisei_a.htm',
+    kaiseiSection: '法人税基本通達関係',
     encoding: 'shift_jis',
     baseUrl: 'https://www.nta.go.jp',
   },
@@ -60,6 +61,8 @@ export const TSUTATSU_REGISTRY: Record<string, TsutatsuRegistryEntry> = {
   '措置法通達（法人税編）': {
     tocPath: '/law/tsutatsu/kobetsu/hojin/sochiho/750214/01.htm',
     kaiseiPath: '/law/tsutatsu/kobetsu/hojin/sochiho/kaisei/kaisei3.htm',
+    // 法基通と同じ「法人税基本通達等の一部改正」でまとめて直されるので、措通の部分（第2 …関係）を選ぶ
+    kaiseiSection: '租税特別措置法関係通達（法人税編）関係',
     encoding: 'shift_jis',
     baseUrl: 'https://www.nta.go.jp',
     tocFormat: 'sochiho-article',
