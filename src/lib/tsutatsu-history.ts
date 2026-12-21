@@ -319,9 +319,8 @@ async function matchSection(
   if (item) {
     try {
       result.pdf = findSectionPdf(await fetchNtaText(sec.url, signal), sec.url, item);
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      // ページが取れなくても、部分のページへのリンクは示す
+    } catch {
+      // ページが取れなくても（時間切れでも）、部分は特定できているので部分のページへのリンクは示す
     }
   }
   return result;
@@ -392,6 +391,7 @@ export async function buildTsutatsuHistory(
     if (latest) history.latestNotice = await matchGroup(latest, index, signal);
     if (history.latestNotice && kaiseiSection && latest) {
       history.latestSection = await matchSection(history.latestNotice, kaiseiSection, latest.items?.[latest.items.length - 1], signal);
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted');
     }
   } catch (e) {
     history.error = signal?.aborted
