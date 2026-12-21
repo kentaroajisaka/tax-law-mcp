@@ -319,7 +319,8 @@ async function matchSection(
   if (item) {
     try {
       result.pdf = findSectionPdf(await fetchNtaText(sec.url, signal), sec.url, item);
-    } catch {
+    } catch (e) {
+      if (signal?.aborted) throw e;
       // ページが取れなくても、部分のページへのリンクは示す
     }
   }
@@ -426,7 +427,8 @@ export function formatTsutatsuHistory(h: TsutatsuHistory, now: Date = new Date()
         lines.push(`  該当部分：${sec.title}${sec.item ? `「${sec.item}」` : ''}　${sec.url}`);
         if (sec.pdf) lines.push(`  新旧対照表：${sec.pdf}`);
       }
-      if (!sec?.pdf) {
+      // 部分を特定できたのに PDF が分からないときは、別の部分の PDF を示さないよう部分のページだけにする
+      if (!sec) {
         const table = n.pdfs?.find((p) => /新旧/.test(p.title)) ?? n.pdfs?.[0];
         if (table) lines.push(`  ${/新旧/.test(table.title) ? '新旧対照表' : '資料'}：${table.url}`);
       }
