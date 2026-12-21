@@ -118,23 +118,21 @@ async function withHistory(
   number: string,
 ): Promise<TsutatsuHistory | undefined> {
   if (enabled === false) return undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // 履歴の取得が長引いても本文は返す（Vercel の実行期限 60 秒の手前で、取得中の通信ごと打ち切る）
+  const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
   try {
-    // 履歴の取得が長引いても本文は返す（Vercel の実行期限 60 秒の手前で打ち切る）
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${HISTORY_TIMEOUT_MS / 1000}秒で打ち切りました`)), HISTORY_TIMEOUT_MS);
-    });
-    return await Promise.race([
-      buildTsutatsuHistory(tsutatsuEntry.body, registryEntry.kaiseiPath, number, registryEntry.kaiseiSection),
-      timeout,
-    ]);
+    return await buildTsutatsuHistory(
+      tsutatsuEntry.body,
+      registryEntry.kaiseiPath,
+      number,
+      registryEntry.kaiseiSection,
+      signal,
+    );
   } catch (e) {
     return {
       groups: [],
       error: `改正履歴を組み立てられませんでした（${e instanceof Error ? e.message : String(e)}）`,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

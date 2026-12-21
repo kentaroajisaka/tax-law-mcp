@@ -5,6 +5,7 @@ import {
   trimToOwnEntry,
   formatTsutatsuHistory,
   findSectionPdf,
+  buildTsutatsuHistory,
 } from '../../src/lib/tsutatsu-history.js';
 import { getTsutatsu } from '../../src/lib/services/tsutatsu-service.js';
 
@@ -115,6 +116,23 @@ describe('まとめて直す改正通達から通達集の部分を選ぶ', () =
     const base = 'https://www.nta.go.jp/k/02.htm';
     expect(findSectionPdf(html, base, '二')).toBe('https://www.nta.go.jp/k/pdf/1.pdf');
     expect(findSectionPdf(html, base, '三')).toBeUndefined();
+    const quoted = html.replace('rowspan="2"', "rowspan = '2'");
+    expect(findSectionPdf(quoted, base, '二')).toBe('https://www.nta.go.jp/k/pdf/1.pdf');
+  });
+
+  it('打ち切られても注記から読んだ最終改正は返す', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const h = await buildTsutatsuHistory(
+      '本文。（平28課個2－22、令８課個2-8改正）',
+      '/law/tsutatsu/kihon/shotoku/kaisei/kaisei_a.htm',
+      undefined,
+      undefined,
+      ac.signal,
+    );
+    expect(h.latest?.numbers).toEqual(['課個2-8']);
+    expect(h.latestNotice).toBeUndefined();
+    expect(h.error).toContain('打ち切りました');
   });
 
   it('評基通の枝番号のない古い発遣番号（昭58直評5外）も読む', () => {

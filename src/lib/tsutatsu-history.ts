@@ -163,7 +163,7 @@ export function parseJapaneseDate(text: string): { date: string; dateText: strin
   return { date, dateText: `${m[1]}${m[2]}年${m[3]}月${m[4]}日` };
 }
 
-async function fetchNtaText(pathOrUrl: string): Promise<string> {
+async function fetchNtaText(pathOrUrl: string, signal?: AbortSignal): Promise<string> {
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${NTA_BASE}${pathOrUrl}`;
   if (new URL(url).hostname !== 'www.nta.go.jp') {
     throw new Error(`NTA 以外の URL です: ${url}`);
@@ -174,7 +174,10 @@ async function fetchNtaText(pathOrUrl: string): Promise<string> {
   let target = url;
   let res: Response | undefined;
   for (let hop = 0; hop < 4; hop++) {
-    res = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    res = await fetch(target, { redirect: 'manual', signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
+        : AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
     const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (!loc) break;
     target = new URL(loc, target).toString();
@@ -211,9 +214,9 @@ function stripTags(html: string): string {
 }
 
 /** 一部改正通達の一覧ページを読む */
-export async function fetchKaiseiIndex(kaiseiPath: string): Promise<KaiseiIndexEntry[]> {
+export async function fetchKaiseiIndex(kaiseiPath: string, signal?: AbortSignal): Promise<KaiseiIndexEntry[]> {
   const indexUrl = `${NTA_BASE}${kaiseiPath}`;
-  const html = await fetchNtaText(indexUrl);
+  const html = await fetchNtaText(indexUrl, signal);
   const dir = kaiseiPath.replace(/[^/]+$/, '');
   const entries: KaiseiIndexEntry[] = [];
   const re = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -233,15 +236,15 @@ export async function fetchKaiseiIndex(kaiseiPath: string): Promise<KaiseiIndexE
 }
 
 /** 一部改正通達の個別ページを読む（発遣番号・趣旨・適用時期・PDF） */
-export async function fetchKaiseiNotice(url: string): Promise<KaiseiNotice> {
-  const html = await fetchNtaText(url);
+export async function fetchKaiseiNotice(url: string, signal?: AbortSignal): Promise<KaiseiNotice> {
+  const html = await fetchNtaText(url, signal);
   const text = stripTags(html);
   const flat = normalizeWidth(text);
   // 発遣番号は宛名（「殿」）より前に並ぶ
   const headEnd = flat.indexOf('殿');
   const head = headEnd > 0 ? flat.slice(0, headEnd) : flat.slice(0, 600);
   const numbers = Array.from(
-    new Set((head.match(/[課直徴査][^\d\-、。]{0,4}\d+-\d+/g) ?? []).filter((n) => NUMBER_RE.test(n))),
+    new Set((head.match(/[課直徴査][^\d\-、。]{0,4}\d+(?:-\d+)?/g) ?? []).filter((n) => NUMBER_RE.test(n))),
   );
 
   const oneLine = text.replace(/\s+/g, ' ');
@@ -290,7 +293,7 @@ export function findSectionPdf(html: string, pageUrl: string, item: string): str
     const cell = row.match(/<td([^>]*)>(?:(?!<\/td>)[\s\S])*?<a[^>]+href="([^"]+\.pdf)"/i);
     if (cell) {
       currentPdf = resolveHref(cell[2], pageUrl);
-      rowsLeft = Number(cell[1].match(/rowspan="?(\d+)/i)?.[1] ?? 1);
+      rowsLeft = Number(cell[1].match(/rowspan\s*=\s*["']?(\d+)/i)?.[1] ?? 1);
     } else if (rowsLeft <= 0) {
       currentPdf = undefined;
     }
@@ -306,6 +309,7 @@ async function matchSection(
   notice: Partial<KaiseiNotice>,
   sectionKeyword: string,
   item: string | undefined,
+  signal?: AbortSignal,
 ): Promise<KaiseiSection | undefined> {
   const sec = notice.sections?.find((x) => normalizeWidth(x.title).includes(normalizeWidth(sectionKeyword)));
   if (!sec) return undefined;
@@ -314,7 +318,7 @@ async function matchSection(
   if (/\.pdf$/i.test(sec.url)) return { ...result, pdf: sec.url };
   if (item) {
     try {
-      result.pdf = findSectionPdf(await fetchNtaText(sec.url), sec.url, item);
+      result.pdf = findSectionPdf(await fetchNtaText(sec.url, signal), sec.url, item);
     } catch {
       // ページが取れなくても、部分のページへのリンクは示す
     }
@@ -326,6 +330,7 @@ async function matchSection(
 async function matchGroup(
   group: AnnotationGroup,
   index: KaiseiIndexEntry[],
+  signal?: AbortSignal,
 ): Promise<(KaiseiIndexEntry & Partial<KaiseiNotice>) | undefined> {
   const sameYear = index.filter((e) => e.date && Number(e.date.slice(0, 4)) === group.year);
   const nearYear = index.filter(
@@ -333,8 +338,9 @@ async function matchGroup(
   );
   const want = new Set(group.numbers);
   for (const cand of [...sameYear, ...nearYear].slice(0, 8)) {
+    signal?.throwIfAborted();
     try {
-      const notice = await fetchKaiseiNotice(cand.url);
+      const notice = await fetchKaiseiNotice(cand.url, signal);
       if (notice.numbers.some((n) => want.has(n))) {
         return { ...cand, ...notice };
       }
@@ -368,6 +374,8 @@ export async function buildTsutatsuHistory(
   number?: string,
   /** まとめて直す改正通達の中で、この通達集の部分の標題に含まれる語（例: "租税特別措置法関係通達（法人税編）"） */
   kaiseiSection?: string,
+  /** 打ち切り用。打ち切っても注記から読んだ分（groups・latest）は返す */
+  signal?: AbortSignal,
 ): Promise<TsutatsuHistory> {
   const groups = parseRevisionAnnotations(trimToOwnEntry(body, number));
   const latest = groups.length > 0 ? groups[groups.length - 1] : undefined;
@@ -376,16 +384,18 @@ export async function buildTsutatsuHistory(
 
   history.indexUrl = `${NTA_BASE}${kaiseiPath}`;
   try {
-    const index = await fetchKaiseiIndex(kaiseiPath);
+    const index = await fetchKaiseiIndex(kaiseiPath, signal);
     history.newestInIndex = index
       .filter((e) => e.date)
       .sort((a, b) => (a.date! < b.date! ? 1 : -1))[0];
-    if (latest) history.latestNotice = await matchGroup(latest, index);
+    if (latest) history.latestNotice = await matchGroup(latest, index, signal);
     if (history.latestNotice && kaiseiSection && latest) {
-      history.latestSection = await matchSection(history.latestNotice, kaiseiSection, latest.items?.[latest.items.length - 1]);
+      history.latestSection = await matchSection(history.latestNotice, kaiseiSection, latest.items?.[latest.items.length - 1], signal);
     }
   } catch (e) {
-    history.error = `一部改正通達の一覧を読めませんでした（${e instanceof Error ? e.message : String(e)}）`;
+    history.error = signal?.aborted
+      ? '一部改正通達との突き合わせを時間切れで打ち切りました。最終改正は本文の注記から読んだ分だけを示します'
+      : `一部改正通達の一覧を読めませんでした（${e instanceof Error ? e.message : String(e)}）`;
   }
   return history;
 }
