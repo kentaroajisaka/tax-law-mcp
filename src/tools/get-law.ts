@@ -1,6 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { getLawArticle, getLawToc, listSuppl, getSupplProvision } from '../lib/services/law-service.js';
+import {
+  getLawArticle,
+  getLawToc,
+  listSuppl,
+  getSupplProvision,
+  formatVersionNote,
+} from '../lib/services/law-service.js';
 
 export function registerGetLawTool(server: McpServer) {
   server.tool(
@@ -9,7 +15,9 @@ export function registerGetLawTool(server: McpServer) {
     '条番号が分かっていれば必ず条・項を指定して取る（目次や附則一覧は大きいので最後の手段）。' +
     '改正法の経過措置は本則ではなく改正法の附則にある。例: インボイスの免税事業者等からの仕入れの80%・50%控除＝' +
     'law_name "消費税法", supplementary "平成28年法律第15号", article "52"（80%）・"53"（その後の段階的控除）、' +
-    '少額特例（1万円未満の帳簿のみ保存）＝同 article "53の2"、2割特例＝ supplementary "平成28年法律第15号", article "51の2"。',
+    '少額特例（1万円未満の帳簿のみ保存）＝同 article "53の2"、2割特例＝ supplementary "平成28年法律第15号", article "51の2"。' +
+    '既定では今日の時点で施行中の版を返す。公布済みで未施行の改正（翌年以後の税制改正など）でこの条が変わるときは、結果の末尾の【⚠ この版より後の改正】に施行日と改正法を示す。' +
+    'その場合は asof に施行日を指定して改正後の版を取得し、適用年分は改正法の附則で確かめること。',
     {
       law_name: z.string().describe(
         '法令名または略称。例: "所得税法", "法人税法", "租税特別措置法", "所法", "措法", "所得税法施行令", "所令"。' +
@@ -34,6 +42,13 @@ export function registerGetLawTool(server: McpServer) {
         '改正法の附則は法令番号で指定する。例: true, "制定", "平成29年法律第45号", "令和元年法律第34号"。' +
         'format="suppl" と併せて "平成28年" などを渡すと附則一覧をその改正法だけに絞り込む'
       ),
+      asof: z.string().optional().describe(
+        '版の指定日（YYYY-MM-DD）。この日に施行されている版を取得する。省略時は今日。' +
+        '未施行の改正後の条文を見るときは施行日を、過去の年分の条文を見るときはその時点の日付を指定する。例: "2027-01-01", "2024-12-31"'
+      ),
+      check_amendments: z.boolean().optional().describe(
+        '取得した版より後の改正でこの条が変わるかを確かめる（既定 true）。false で省略して速くする'
+      ),
       format: z.enum(['markdown', 'toc', 'suppl']).optional().describe(
         '出力形式。"markdown"=条文全文（デフォルト）, "toc"=目次のみ, "suppl"=附則の一覧（消費税法は160件超と大きいので supplementary で絞り込む）'
       ),
@@ -46,7 +61,7 @@ export function registerGetLawTool(server: McpServer) {
             !['true', 'false', '制定', ''].includes(args.supplementary.trim().toLowerCase())
               ? args.supplementary
               : undefined;
-          const result = await listSuppl({ lawName: args.law_name, filter });
+          const result = await listSuppl({ lawName: args.law_name, filter, asof: args.asof });
           const body = result.items.length === 0
             ? (filter ? `（「${filter}」に当たる附則はありません）` : '（この法令に附則は収録されていません）')
             : result.items
@@ -80,6 +95,7 @@ export function registerGetLawTool(server: McpServer) {
             paragraph: args.paragraph,
             item: args.item,
             subitem: args.subitem,
+            asof: args.asof,
           });
           const label = result.amendLawNum ?? '制定時附則';
           const artDisp = args.article ? ` 第${args.article.replace(/_/g, 'の')}条` : '';
@@ -92,7 +108,7 @@ export function registerGetLawTool(server: McpServer) {
         }
 
         if (args.format === 'toc') {
-          const result = await getLawToc({ lawName: args.law_name });
+          const result = await getLawToc({ lawName: args.law_name, asof: args.asof });
           return {
             content: [{
               type: 'text' as const,
@@ -117,6 +133,8 @@ export function registerGetLawTool(server: McpServer) {
           paragraph: args.paragraph,
           item: args.item,
           subitem: args.subitem,
+          asof: args.asof,
+          checkAmendments: args.check_amendments,
         });
 
         if (result.isAppendix) {
@@ -139,7 +157,7 @@ export function registerGetLawTool(server: McpServer) {
         return {
           content: [{
             type: 'text' as const,
-            text: `# ${result.lawTitle} 第${articleDisplay}条${paraDisplay}${itemDisplay}${subDisplay}\n${result.articleCaption ? `（${result.articleCaption}）\n` : ''}\n${result.text}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
+            text: `# ${result.lawTitle} 第${articleDisplay}条${paraDisplay}${itemDisplay}${subDisplay}\n${result.articleCaption ? `（${result.articleCaption}）\n` : ''}\n${result.text}\n\n${formatVersionNote(result.version, result.amendments)}\n\n---\n出典：e-Gov法令検索（デジタル庁）\nURL: ${result.egovUrl}`,
           }],
         };
       } catch (error) {

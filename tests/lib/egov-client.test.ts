@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fetchLawData, isLawId } from '../../src/lib/egov-client.js';
+import { fetchLawData, isLawId, fetchArticleSnapshot, ARTICLE_MISSING } from '../../src/lib/egov-client.js';
 import { LAW_ID_MAP } from '../../src/lib/law-registry.js';
-import { lawDataCache, lawSearchCache } from '../../src/lib/cache.js';
+import { lawDataCache, lawSearchCache, lawArticleCache } from '../../src/lib/cache.js';
 import type { EgovLawData } from '../../src/lib/types.js';
 
 describe('isLawId', () => {
@@ -426,5 +426,92 @@ describe('fetchLawData — 法令名の解決', () => {
     await expect(fetchLawData('社会保険労務')).rejects.toThrow(/完全一致なし.*社会保険労務士法/);
     // 法令本文（/law_data）は取りに行かない
     expect(urls).toHaveLength(1);
+  });
+});
+
+describe('fetchLawData — asof（版の指定日）', () => {
+  beforeEach(() => {
+    lawDataCache.clear();
+    lawSearchCache.clear();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asof を law_data に渡し、キャッシュは日付ごとに分ける', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify(makeLawData('340AC0000000033', '所得税法')), { status: 200 });
+    }));
+    await fetchLawData('340AC0000000033', '2027-01-01');
+    await fetchLawData('340AC0000000033', '2027-01-01');
+    await fetchLawData('340AC0000000033');
+    expect(urls).toEqual([
+      'https://laws.e-gov.go.jp/api/2/law_data/340AC0000000033?response_format=json&asof=2027-01-01',
+      'https://laws.e-gov.go.jp/api/2/law_data/340AC0000000033?response_format=json',
+    ]);
+  });
+
+  it('404 の取り直しでも asof を守る：XML 版に asof を付け、版の一覧からはその日に施行されている版を選ぶ', async () => {
+    const urls: string[] = [];
+    const want = '211AC0000000070_20261001_507AC0000000087';
+    const revisions = {
+      revisions: [
+        { law_revision_id: '211AC0000000070_20280401_507AC0000000087', amendment_enforcement_date: '2028-04-01', current_revision_status: 'UnEnforced' },
+        { law_revision_id: want, amendment_enforcement_date: '2026-10-01', current_revision_status: 'UnEnforced' },
+        { law_revision_id: '211AC0000000070_20260401_506AC0000000047', amendment_enforcement_date: '2026-04-01', current_revision_status: 'CurrentEnforced' },
+      ],
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('/law_revisions/')) return new Response(JSON.stringify(revisions), { status: 200 });
+      if (url.includes(`/law_data/${want}`)) {
+        return new Response(JSON.stringify(makeLawData('211AC0000000070', '健康保険法')), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+    }));
+
+    const result = await fetchLawData('211AC0000000070', '2027-01-01');
+
+    expect(result.lawTitle).toBe('健康保険法');
+    expect(urls).toEqual([
+      'https://laws.e-gov.go.jp/api/2/law_data/211AC0000000070?response_format=json&asof=2027-01-01',
+      'https://laws.e-gov.go.jp/api/2/law_file/xml/211AC0000000070?asof=2027-01-01',
+      'https://laws.e-gov.go.jp/api/2/law_revisions/211AC0000000070',
+      `https://laws.e-gov.go.jp/api/2/law_data/${want}?response_format=json`,
+    ]);
+  });
+});
+
+describe('fetchArticleSnapshot（版ごとの1条）', () => {
+  beforeEach(() => {
+    lawArticleCache.clear();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('「存在しません」の 400 はその版に条が無い印にする', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('要素（elm）に合致する要素が法令本文に存在しません', { status: 400 })));
+    await expect(fetchArticleSnapshot('rev1', '30')).resolves.toBe(ARTICLE_MISSING);
+  });
+
+  it('404 は条が無いとは決めず、エラーにする（確かめられず扱い）', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Not Found', { status: 404, statusText: 'Not Found' })));
+    await expect(fetchArticleSnapshot('rev2', '30')).rejects.toThrow(/404/);
+  });
+
+  it('JSON を明示して1条だけ取る', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({ law_full_text: { tag: 'Article', attr: { Num: '30' }, children: [] } }), { status: 200 });
+    }));
+    await fetchArticleSnapshot('rev3', '42_4');
+    expect(urls).toEqual([
+      'https://laws.e-gov.go.jp/api/2/law_data/rev3?response_format=json&elm=MainProvision-Article_42_4',
+    ]);
   });
 });
