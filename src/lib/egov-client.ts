@@ -292,16 +292,20 @@ async function fetchLawDataFallback(lawId: string, asof?: string): Promise<EgovL
 
 /**
  * 法令の改正履歴（版の一覧）を取得する。未施行（UnEnforced）の版も含む。
+ * signal は改正チェックの期限などで使う。期限切れなら問い合わせ始めずに投げる。
  */
-export async function fetchLawRevisions(lawId: string): Promise<EgovRevisionInfo[]> {
+export async function fetchLawRevisions(lawId: string, signal?: AbortSignal): Promise<EgovRevisionInfo[]> {
   // 現行版（CurrentEnforced）は日付で変わるので、日本時間の日付ごとに分ける
   const cacheKey = `${lawId}|${todayInJapan()}`;
   const cached = lawRevisionsCache.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
   await rateLimit();
+  // レート制限の待ち時間の間に期限が切れていたら、新しい問い合わせは出さない
+  signal?.throwIfAborted();
   const res = await fetch(`${EGOV_API_BASE}/law_revisions/${lawId}`, {
     headers: { 'Accept': 'application/json' },
+    signal,
   });
   if (!res.ok) {
     throw new Error(`e-Gov API 改正履歴エラー: ${res.status} ${res.statusText}`);
@@ -323,10 +327,12 @@ export const ARTICLE_MISSING = '__ARTICLE_MISSING__';
 /**
  * 特定の版（law_revision_id）から本則の1条だけを取得し、比較用の文字列で返す。
  * その版に条が無いときは ARTICLE_MISSING を返す。
+ * signal は改正チェックの期限などで使う。期限切れなら問い合わせ始めずに投げる。
  */
 export async function fetchArticleSnapshot(
   revisionId: string,
   normalizedArticleNum: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const elm = toArticleElm(normalizedArticleNum);
   const cacheKey = `${revisionId}|${elm}`;
@@ -334,9 +340,11 @@ export async function fetchArticleSnapshot(
   if (cached !== undefined) return cached;
 
   await rateLimit();
+  // レート制限の待ち時間の間に期限が切れていたら、残りの問い合わせは出さない
+  signal?.throwIfAborted();
   const res = await fetch(
     `${EGOV_API_BASE}/law_data/${encodeURIComponent(revisionId)}?response_format=json&elm=${encodeURIComponent(elm)}`,
-    { headers: { 'Accept': 'application/json' } },
+    { headers: { 'Accept': 'application/json' }, signal },
   );
   let snapshot: string;
   if (res.ok) {

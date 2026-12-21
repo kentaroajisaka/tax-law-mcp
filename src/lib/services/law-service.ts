@@ -83,6 +83,17 @@ export interface AmendmentCheck {
 /** この件数を超える後の改正は条ごとの比較をしない（e-Gov への問い合わせを抑える） */
 const MAX_AMENDMENT_CHECKS = 12;
 
+/**
+ * 改正チェック全体（版の一覧＋版ごとの1条の取得）の上限。
+ * e-Gov が遅いとき、get_law 全体が 60 秒で失敗するのを防ぐ。
+ * 超えたら残りの e-Gov への問い合わせをAbortControllerで止め、本文はそのまま返す。
+ * テストでは小さい値に差し替える（checkLaterAmendments の timeoutMs・getLawArticle の amendmentTimeoutMs）。
+ */
+export const AMENDMENT_CHECK_TIMEOUT_MS = 10_000;
+
+/** 期限超過のときの注記（formatVersionNote で「確かめられませんでした」と一緒に載る） */
+const AMENDMENT_TIMEOUT_ERROR = '後の改正の確かめを時間切れで打ち切りました';
+
 const ASOF_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export function validateAsof(asof: string | undefined): void {
@@ -136,57 +147,94 @@ async function findRevision(lawId: string, asof?: string): Promise<EgovRevisionI
 /**
  * 取得した版より後に施行される（された）改正で、この条が変わるかを確かめる。
  * 版ごとに1条だけ（elm 指定、数KB）を取得して直前の版と比べる。
+ *
+ * 全体に timeoutMs の期限を付ける。e-Gov が遅いとき、問い合わせが走り続けて
+ * 本文ごと失敗するのを防ぐ。期限を超えたら AbortController で取り込み中の通信と、
+ * まだ出ていない残りの問い合わせを止め、「確かめられませんでした」として返す。
  */
 export async function checkLaterAmendments(
   lawId: string,
   baseRevisionId: string,
   article: string,
+  /** この検査の全体の上限（ミリ秒）。既定は AMENDMENT_CHECK_TIMEOUT_MS（10秒）。テストでは小さい値に差し替える */
+  timeoutMs: number = AMENDMENT_CHECK_TIMEOUT_MS,
 ): Promise<AmendmentCheck> {
-  const revisions = await fetchLawRevisions(lawId);
-  const baseIndex = revisions.findIndex((r) => r.law_revision_id === baseRevisionId);
-  if (baseIndex < 0) {
-    return { later: [], unchecked: 0, error: '取得した版が改正履歴に見つかりませんでした' };
-  }
-  // law_revisions は新しい版が先頭。base より新しいものを古い順に並べる
-  const newer = revisions.slice(0, baseIndex).reverse();
-  const targets = newer.slice(0, MAX_AMENDMENT_CHECKS);
-  const unchecked = newer.length - targets.length;
-  if (targets.length === 0) return { later: [], unchecked: 0 };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const revisions = await fetchLawRevisions(lawId, controller.signal);
+    const baseIndex = revisions.findIndex((r) => r.law_revision_id === baseRevisionId);
+    if (baseIndex < 0) {
+      return { later: [], unchecked: 0, error: '取得した版が改正履歴に見つかりませんでした' };
+    }
+    // law_revisions は新しい版が先頭。base より新しいものを古い順に並べる
+    const newer = revisions.slice(0, baseIndex).reverse();
+    const targets = newer.slice(0, MAX_AMENDMENT_CHECKS);
+    const unchecked = newer.length - targets.length;
+    if (targets.length === 0) return { later: [], unchecked: 0 };
 
-  const num = normalizeArticleNum(article);
-  const ids = [baseRevisionId, ...targets.map((r) => r.law_revision_id)];
-  const snapshots = await Promise.all(
-    ids.map((id) => fetchArticleSnapshot(id, num).catch(() => null)),
-  );
+    const num = normalizeArticleNum(article);
+    const ids = [baseRevisionId, ...targets.map((r) => r.law_revision_id)];
+    // 期限の経ったあとの問い合わせは fetchArticleSnapshot 側で throwIfAborted され、通信が出ない。
+    // ここでも期限と race して、レート制限の並びで後まわしになっている残りを待たずに打ち切る
+    const snapshots = await Promise.race([
+      Promise.all(
+        ids.map((id) => fetchArticleSnapshot(id, num, controller.signal).catch(() => null)),
+      ),
+      onceAborted(controller.signal),
+    ]);
+    if (controller.signal.aborted) {
+      return { later: [], unchecked: 0, error: AMENDMENT_TIMEOUT_ERROR };
+    }
 
-  const later: LaterRevision[] = [];
-  let prev = snapshots[0];
-  // 間の版が取れなかったときは、その後の版で違いが出ても、どの改正で変わったかは言えない
-  let gap = prev === null;
-  targets.forEach((r, i) => {
-    const cur = snapshots[i + 1];
-    const { date, scheduled } = revisionDate(r);
-    const changed = gap || cur === null ? null : prev !== cur;
-    gap = cur === null;
-    later.push({
-      revisionId: r.law_revision_id,
-      enforcementDate: date,
-      scheduled,
-      amendmentLawTitle: r.amendment_law_title ?? undefined,
-      amendmentLawNum: r.amendment_law_num ?? undefined,
-      status: r.current_revision_status ?? undefined,
-      changed,
-      missing: cur === ARTICLE_MISSING ? true : undefined,
+    const later: LaterRevision[] = [];
+    let prev = snapshots[0];
+    // 間の版が取れなかったときは、その後の版で違いが出ても、どの改正で変わったかは言えない
+    let gap = prev === null;
+    targets.forEach((r, i) => {
+      const cur = snapshots[i + 1];
+      const { date, scheduled } = revisionDate(r);
+      const changed = gap || cur === null ? null : prev !== cur;
+      gap = cur === null;
+      later.push({
+        revisionId: r.law_revision_id,
+        enforcementDate: date,
+        scheduled,
+        amendmentLawTitle: r.amendment_law_title ?? undefined,
+        amendmentLawNum: r.amendment_law_num ?? undefined,
+        status: r.current_revision_status ?? undefined,
+        changed,
+        missing: cur === ARTICLE_MISSING ? true : undefined,
+      });
+      if (cur !== null) prev = cur;
     });
-    if (cur !== null) prev = cur;
-  });
 
-  const failed = snapshots.some((x) => x === null);
-  return {
-    later,
-    unchecked,
-    error: failed ? '一部の版を取得できず、変わるかどうかを確かめられませんでした' : undefined,
-  };
+    const failed = snapshots.some((x) => x === null);
+    return {
+      later,
+      unchecked,
+      error: failed ? '一部の版を取得できず、変わるかどうかを確かめられませんでした' : undefined,
+    };
+  } catch (e) {
+    // 期限超過で abort された場合は、エラーではなく「確かめられませんでした」にする
+    if (controller.signal.aborted) {
+      return { later: [], unchecked: 0, error: AMENDMENT_TIMEOUT_ERROR };
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** signal が Abort されたら即座に拒否する Promise（race で打ち切るために作る） */
+function onceAborted(signal: AbortSignal): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -308,6 +356,8 @@ export async function getLawArticle(params: {
   asof?: string;
   /** 後の改正でこの条が変わるかを確かめる（既定 true） */
   checkAmendments?: boolean;
+  /** 改正チェックの全体の上限（ミリ秒）。既定は AMENDMENT_CHECK_TIMEOUT_MS（10秒）。テストでは小さい値に差し替える */
+  amendmentTimeoutMs?: number;
 }): Promise<GetLawArticleResult> {
   validateAsof(params.asof);
   if (params.subitem !== undefined && params.item === undefined) {
@@ -371,7 +421,7 @@ export async function getLawArticle(params: {
   let amendments: AmendmentCheck | undefined;
   if (version && params.checkAmendments !== false) {
     try {
-      amendments = await checkLaterAmendments(lawId, version.revisionId, params.article);
+      amendments = await checkLaterAmendments(lawId, version.revisionId, params.article, params.amendmentTimeoutMs);
     } catch (e) {
       amendments = {
         later: [],
