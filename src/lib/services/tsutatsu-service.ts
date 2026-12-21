@@ -8,11 +8,14 @@ import { fetchTsutatsuToc, fetchNtaPage, getNtaUrl } from '../tsutatsu-client.js
 import { parseTocLinks, findPageForNumber, extractTsutatsuEntry, getCandidatePages, formatTocAsText } from '../tsutatsu-parser.js';
 import { splitJoKankeiNumber, extractJoKankeiEntry } from '../tsutatsu-jo-kankei.js';
 import { NotFoundError, UnsupportedError } from '../errors.js';
-import type { TsutatsuEntry, TsutatsuTocLink } from '../types.js';
+import type { TsutatsuEntry, TsutatsuRegistryEntry, TsutatsuTocLink } from '../types.js';
+import { buildTsutatsuHistory, type TsutatsuHistory } from '../tsutatsu-history.js';
 
 export interface GetTsutatsuResult {
   tsutatsuName: string;
   entry: TsutatsuEntry;
+  /** 改正履歴（history=false のときは undefined） */
+  history?: TsutatsuHistory;
 }
 
 export interface ListTsutatsuResult {
@@ -33,6 +36,8 @@ export interface ListTsutatsuResult {
 export async function getTsutatsu(params: {
   tsutatsuName: string;
   number: string;
+  /** 改正履歴を付ける（既定 true） */
+  history?: boolean;
 }): Promise<GetTsutatsuResult> {
   const { name, entry } = resolveTsutatsuName(params.tsutatsuName);
 
@@ -51,7 +56,12 @@ export async function getTsutatsu(params: {
 
   // 「第◯条関係」形式（通則法・徴収法）は条ごとのページの中の連番で探す
   if (entry.tocFormat === 'jo-kankei') {
-    return { tsutatsuName: name, entry: await getJoKankeiEntry(name, tocLinks, params.number, entry.encoding) };
+    const joEntry = await getJoKankeiEntry(name, tocLinks, params.number, entry.encoding);
+    return {
+      tsutatsuName: name,
+      entry: joEntry,
+      history: await withHistory(params.history, joEntry, entry, params.number),
+    };
   }
 
   // 3. 通達番号から該当ページを特定
@@ -93,8 +103,41 @@ export async function getTsutatsu(params: {
     );
   }
 
-  return { tsutatsuName: name, entry: tsutatsuEntry };
+  return {
+    tsutatsuName: name,
+    entry: tsutatsuEntry,
+    history: await withHistory(params.history, tsutatsuEntry, entry, params.number),
+  };
 }
+
+/** 改正履歴を組み立てる（history=false なら undefined。失敗しても本文は返せるよう error に入れる） */
+async function withHistory(
+  enabled: boolean | undefined,
+  tsutatsuEntry: TsutatsuEntry,
+  registryEntry: TsutatsuRegistryEntry,
+  number: string,
+): Promise<TsutatsuHistory | undefined> {
+  if (enabled === false) return undefined;
+  // 履歴の取得が長引いても本文は返す（Vercel の実行期限 60 秒の手前で、取得中の通信ごと打ち切る）
+  const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
+  try {
+    return await buildTsutatsuHistory(
+      tsutatsuEntry.body,
+      registryEntry.kaiseiPath,
+      number,
+      registryEntry.kaiseiSection,
+      signal,
+    );
+  } catch (e) {
+    return {
+      groups: [],
+      error: `改正履歴を組み立てられませんでした（${e instanceof Error ? e.message : String(e)}）`,
+    };
+  }
+}
+
+/** 改正履歴の組み立て全体の上限 */
+const HISTORY_TIMEOUT_MS = 20000;
 
 /**
  * 通達の目次を取得
