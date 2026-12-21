@@ -11,6 +11,8 @@
 import { tsutatsuTocCache } from './cache.js';
 
 const NTA_BASE = 'https://www.nta.go.jp';
+/** 改正履歴のための1ページの取得の上限（本文の返却を遅らせすぎないため） */
+const FETCH_TIMEOUT_MS = 8000;
 
 /** 注記から読んだ1回分の改正（同じ元号年の発遣番号のまとまり） */
 export interface AnnotationGroup {
@@ -86,8 +88,8 @@ export function normalizeWidth(s: string): string {
     .replace(/[\s　]/g, '');
 }
 
-/** 発遣番号の形（課個2-8、直所3-1、課法12-7、徴管6-12、査調14-7 など） */
-const NUMBER_RE = /^([課直徴査官][^\d-]{0,4})(\d+)-(\d+)$/;
+/** 発遣番号の形（課個2-8、直所3-1、課法12-7、徴管6-12、査調14-7 など。評基通の古い「直評5」のように枝番号のないものもある） */
+const NUMBER_RE = /^([課直徴査官][^\d-]{0,4})(\d+)(?:-(\d+))?$/;
 
 /**
  * 本文から改正注記を探して、改正のまとまりに分ける。
@@ -100,7 +102,7 @@ export function parseRevisionAnnotations(body: string): AnnotationGroup[] {
   while ((m = re.exec(body)) !== null) {
     const inner = normalizeWidth(m[1]);
     // 発遣番号を1つも含まないカッコ書き（「（…を改正）」のような本文）は除く
-    if (!/[課直徴査]\D{0,4}\d+-\d+/.test(inner)) continue;
+    if (!/(昭|平|令|大|明)(元|\d{1,2})年?[課直徴査]\D{0,4}\d+/.test(inner)) continue;
     const isAddedAtEnd = m[2] === '追加';
     let current: AnnotationGroup | null = null;
     const parsed: AnnotationGroup[] = [];
@@ -168,7 +170,20 @@ async function fetchNtaText(pathOrUrl: string): Promise<string> {
   }
   const cached = tsutatsuTocCache.get(`hist|${url}`);
   if (cached) return cached;
-  const res = await fetch(url);
+  // 転送先も www.nta.go.jp に限るため、転送は自分でたどる
+  let target = url;
+  let res: Response | undefined;
+  for (let hop = 0; hop < 4; hop++) {
+    res = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!loc) break;
+    target = new URL(loc, target).toString();
+    if (new URL(target).hostname !== 'www.nta.go.jp') {
+      throw new Error(`NTA 以外への転送です: ${target}`);
+    }
+    res = undefined;
+  }
+  if (!res) throw new Error(`転送が多すぎます (${url})`);
   if (!res.ok) throw new Error(`NTAページ取得エラー: ${res.status} (${url})`);
   const buf = await res.arrayBuffer();
   let html: string;
@@ -240,13 +255,16 @@ export async function fetchKaiseiNotice(url: string): Promise<KaiseiNotice> {
   while ((m = re.exec(html)) !== null) {
     pdfs.push({ url: resolveHref(m[1], url), title: stripTags(m[2]).replace(/\s+/g, ' ').trim() });
   }
-  // 通達集ごとのページ（同じディレクトリの .htm で、標題が「…関係」）
+  // 通達集ごとのページ（同じディレクトリの .htm か .pdf で、標題が「…関係」。PDF なら「（PDF/273KB）」を除く）
   const sections: { url: string; title: string }[] = [];
   const dir = new URL('.', url).toString();
-  const secRe = /<a[^>]+href="([^"#]+\.htm)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const secRe = /<a[^>]+href="([^"#]+\.(?:htm|pdf))"[^>]*>([\s\S]*?)<\/a>/gi;
   while ((m = secRe.exec(html)) !== null) {
     const secUrl = resolveHref(m[1], url);
-    const title = stripTags(m[2]).replace(/\s+/g, ' ').trim();
+    const title = stripTags(m[2])
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\s*[（(]\s*PDF[^（）()]*[）)]$/i, '');
     if (secUrl === url || !secUrl.startsWith(dir) || !/関係$/.test(title)) continue;
     if (!sections.some((x) => x.url === secUrl)) sections.push({ url: secUrl, title });
   }
@@ -267,9 +285,16 @@ export async function fetchKaiseiNotice(url: string): Promise<KaiseiNotice> {
 export function findSectionPdf(html: string, pageUrl: string, item: string): string | undefined {
   const want = normalizeWidth(item);
   let currentPdf: string | undefined;
+  let rowsLeft = 0;
   for (const row of html.split(/<tr[\s>]/i).slice(1)) {
-    const pdf = row.match(/<a[^>]+href="([^"]+\.pdf)"/i)?.[1];
-    if (pdf) currentPdf = resolveHref(pdf, pageUrl);
+    const cell = row.match(/<td([^>]*)>(?:(?!<\/td>)[\s\S])*?<a[^>]+href="([^"]+\.pdf)"/i);
+    if (cell) {
+      currentPdf = resolveHref(cell[2], pageUrl);
+      rowsLeft = Number(cell[1].match(/rowspan="?(\d+)/i)?.[1] ?? 1);
+    } else if (rowsLeft <= 0) {
+      currentPdf = undefined;
+    }
+    rowsLeft--;
     const first = row.match(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/i)?.[1];
     if (first !== undefined && normalizeWidth(stripTags(first)) === want) return currentPdf;
   }
@@ -285,6 +310,8 @@ async function matchSection(
   const sec = notice.sections?.find((x) => normalizeWidth(x.title).includes(normalizeWidth(sectionKeyword)));
   if (!sec) return undefined;
   const result: KaiseiSection = { ...sec, item };
+  // 部分がそのまま PDF（新旧対照表）のとき
+  if (/\.pdf$/i.test(sec.url)) return { ...result, pdf: sec.url };
   if (item) {
     try {
       result.pdf = findSectionPdf(await fetchNtaText(sec.url), sec.url, item);

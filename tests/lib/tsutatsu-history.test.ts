@@ -36,9 +36,9 @@ describe('通達の改正注記の読み取り', () => {
     ]);
   });
 
-  it('評基通の形（「・」区切り・「外」）。番号の形でないもの（昭57直評22）は除く', () => {
+  it('評基通の形（「・」区切り・「外」）。枝番号のない古い発遣番号（昭57直評22）も1回の改正として読む', () => {
     const g = parseRevisionAnnotations('（昭41直資3－19・昭57直評22・平3課評2－4外・平30課評2－49外改正）');
-    expect(g.map((x) => x.numbers[0])).toEqual(['直資3-19', '課評2-4', '課評2-49']);
+    expect(g.map((x) => x.numbers[0])).toEqual(['直資3-19', '直評22', '課評2-4', '課評2-49']);
   });
 
   it('発遣番号を含まないカッコ書きは注記として扱わない', () => {
@@ -104,6 +104,24 @@ describe('まとめて直す改正通達から通達集の部分を選ぶ', () =
     expect(findSectionPdf(html, base, '二')).toBe('https://www.nta.go.jp/law/tsutatsu/kihon/hojin/kaisei/2206xx/pdf/G-H.pdf');
     expect(findSectionPdf(html, base, '四十三')).toBe('https://www.nta.go.jp/x/pdf/I.pdf');
     expect(findSectionPdf(html, base, '五十')).toBeUndefined();
+  });
+
+  it('rowspan の範囲を超えた行には PDF を引き継がない', () => {
+    const html = `<table>
+<tr><td>一</td><td>a</td><td rowspan="2"><a href="pdf/1.pdf">PDF</a></td></tr>
+<tr><td>二</td><td>b</td></tr>
+<tr><td>三</td><td>c</td></tr>
+</table>`;
+    const base = 'https://www.nta.go.jp/k/02.htm';
+    expect(findSectionPdf(html, base, '二')).toBe('https://www.nta.go.jp/k/pdf/1.pdf');
+    expect(findSectionPdf(html, base, '三')).toBeUndefined();
+  });
+
+  it('評基通の枝番号のない古い発遣番号（昭58直評5外）も読む', () => {
+    const g = parseRevisionAnnotations('（昭58直評5外改正）');
+    expect(g).toHaveLength(1);
+    expect(g[0].year).toBe(1983);
+    expect(g[0].numbers).toEqual(['直評5']);
   });
 
   it('措通（法人税編）は法基通との合同の改正通達のうち措通の部分に結びつく（実サイト）', async () => {
