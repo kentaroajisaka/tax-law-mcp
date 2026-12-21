@@ -5,8 +5,8 @@
  * takurot版を参考にレート制限を実装
  */
 
-import { lawDataCache, lawSearchCache } from './cache.js';
-import type { EgovLawSearchResult, EgovLawData, EgovKeywordSearchItem, EgovNode } from './types.js';
+import { lawDataCache, lawSearchCache, lawRevisionsCache, lawArticleCache } from './cache.js';
+import type { EgovLawSearchResult, EgovLawData, EgovKeywordSearchItem, EgovNode, EgovRevisionInfo } from './types.js';
 import { resolveLawName } from './law-registry.js';
 import { extractLawTitle } from './egov-parser.js';
 import { NotFoundError } from './errors.js';
@@ -16,15 +16,22 @@ const EGOV_API_BASE = 'https://laws.e-gov.go.jp/api/2';
 const MIN_REQUEST_INTERVAL_MS = 200; // 5 req/sec (takurot版参考)
 
 let lastRequestTime = 0;
+let rateLimitChain: Promise<void> = Promise.resolve();
 
-/** レート制限: 前回リクエストから最低200ms空ける */
-async function rateLimit(): Promise<void> {
-  const now = Date.now();
-  const elapsed = now - lastRequestTime;
-  if (elapsed < MIN_REQUEST_INTERVAL_MS) {
-    await new Promise(resolve => setTimeout(resolve, MIN_REQUEST_INTERVAL_MS - elapsed));
-  }
-  lastRequestTime = Date.now();
+/**
+ * レート制限: 前回リクエストから最低200ms空ける。
+ * 並行に呼ばれても順番に間隔をあけるよう、待ちを1本の Promise の鎖につなぐ。
+ */
+function rateLimit(): Promise<void> {
+  const next = rateLimitChain.then(async () => {
+    const elapsed = Date.now() - lastRequestTime;
+    if (elapsed < MIN_REQUEST_INTERVAL_MS) {
+      await new Promise(resolve => setTimeout(resolve, MIN_REQUEST_INTERVAL_MS - elapsed));
+    }
+    lastRequestTime = Date.now();
+  });
+  rateLimitChain = next;
+  return next;
 }
 
 /**
@@ -139,18 +146,30 @@ export async function resolveLawId(lawNameOrId: string): Promise<string> {
   );
 }
 
+/** 日本時間の今日（YYYY-MM-DD） */
+export function todayInJapan(now: Date = new Date()): string {
+  return new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/** law_data・law_file に付ける asof の問い合わせ（先頭に &）。asof が無ければ空 */
+function asofQuery(asof?: string): string {
+  return asof ? `&asof=${encodeURIComponent(asof)}` : '';
+}
+
 /**
  * 法令名またはlaw_idから法令全文を取得
  */
-export async function fetchLawData(lawNameOrId: string): Promise<{
+export async function fetchLawData(lawNameOrId: string, asof?: string): Promise<{
   data: EgovLawData;
   lawId: string;
   lawTitle: string;
 }> {
   const lawId = await resolveLawId(lawNameOrId);
 
-  // キャッシュチェック
-  const cached = lawDataCache.get(lawId);
+  // キャッシュチェック（版の指定日ごとに分ける）。asof なしは「今日の版」なので日本時間の日付で分け、
+  // 日付をまたいだ後に前日の版を返さないようにする（1月1日・4月1日施行の改正）
+  const cacheKey = `${lawId}|${asof ?? `today:${todayInJapan()}`}`;
+  const cached = lawDataCache.get(cacheKey);
   if (cached) {
     const data = JSON.parse(cached) as EgovLawData;
     return { data, lawId, lawTitle: extractLawTitle(data) };
@@ -160,7 +179,8 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
   await rateLimit();
   // response_format=json を明示する。付けないと、Accept: application/json でも XML が返ることがある
   // （2026-12-14 地方税法。gzip で取ったときだけ XML になった。e-Gov 側のキャッシュの違いとみられる）
-  const url = `${EGOV_API_BASE}/law_data/${lawId}?response_format=json`;
+  // asof を付けないと e-Gov は「今日の時点で施行中の版」を返す（公布済み・未施行の改正は入らない）
+  const url = `${EGOV_API_BASE}/law_data/${lawId}?response_format=json${asofQuery(asof)}`;
   const res = await fetch(url, {
     headers: { 'Accept': 'application/json' },
   });
@@ -170,13 +190,13 @@ export async function fetchLawData(lawNameOrId: string): Promise<{
     data = lawDataFromBody(await res.text(), lawId);
   } else if (res.status === 404) {
     // /law_data が特定の法令だけ 404 を返すことがある（2026-12-14 法人税法施行令・健康保険法など）。XML 版・現行版の版IDで取り直す
-    data = await fetchLawDataFallback(lawId);
+    data = await fetchLawDataFallback(lawId, asof);
   } else {
     throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
   }
 
   // キャッシュに保存
-  lawDataCache.set(lawId, JSON.stringify(data));
+  lawDataCache.set(cacheKey, JSON.stringify(data));
 
   return { data, lawId, lawTitle: extractLawTitle(data) };
 }
@@ -228,12 +248,13 @@ async function fetchForLawData(url: string, accept: string): Promise<Response> {
  * /law_data が 404 のときの取り直し。どれも 404（または現行版が見当たらない）なら法令が無いものとして扱う。
  * 404 以外の失敗は「無い」とせず、e-Gov のエラーとして返す。
  * 1. 同じ法令の XML 版（/law_file/xml）。2026-12-14 法人税法施行令は JSON だけ 404 で XML は取れた
- * 2. 版の一覧（/law_revisions）から現行版の版IDを探し、版IDで取る。
+ * 2. 版の一覧（/law_revisions）から現行版（asof があればその日に施行されている版）の版IDを探し、版IDで取る。
  *    2026-12-14 健康保険法・船員保険法は、既定の版だけ JSON も XML も 404 で、版IDを指定すると取れた
  */
-async function fetchLawDataFallback(lawId: string): Promise<EgovLawData> {
+async function fetchLawDataFallback(lawId: string, asof?: string): Promise<EgovLawData> {
   await rateLimit();
-  const xmlRes = await fetchForLawData(`${EGOV_API_BASE}/law_file/xml/${lawId}`, 'application/xml');
+  const xmlUrl = `${EGOV_API_BASE}/law_file/xml/${lawId}${asof ? `?asof=${encodeURIComponent(asof)}` : ''}`;
+  const xmlRes = await fetchForLawData(xmlUrl, 'application/xml');
   if (xmlRes.ok) return lawDataFromXml(await xmlRes.text(), lawId);
   if (xmlRes.status !== 404) throw new Error(`e-Gov API エラー: ${xmlRes.status} ${xmlRes.statusText}`);
 
@@ -241,14 +262,21 @@ async function fetchLawDataFallback(lawId: string): Promise<EgovLawData> {
   const revRes = await fetchForLawData(`${EGOV_API_BASE}/law_revisions/${lawId}`, 'application/json');
   if (revRes.status === 404) throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
   if (!revRes.ok) throw new Error(`e-Gov API エラー: ${revRes.status} ${revRes.statusText}`);
-  let revs: { revisions?: { law_revision_id?: string; current_revision_status?: string }[] };
+  let revs: { revisions?: Partial<EgovRevisionInfo>[] };
   try {
     revs = await revRes.json();
   } catch {
     throw new Error('e-Gov APIのレスポンスが不正なJSONです（law_revisions）');
   }
   if (!Array.isArray(revs?.revisions)) throw new Error('e-Gov APIのレスポンス形式が不正です（law_revisions）');
-  const current = revs.revisions.find((r) => r.current_revision_status === 'CurrentEnforced' && r.law_revision_id)?.law_revision_id;
+  // 版の一覧は新しい版が先頭。asof があれば、施行日（予定日を含む）が asof 以前の最も新しい版を選ぶ
+  const current = (asof
+    ? revs.revisions.find((r) => {
+        const date = r.amendment_enforcement_date ?? r.amendment_scheduled_enforcement_date;
+        return !!r.law_revision_id && !!date && date <= asof;
+      })
+    : revs.revisions.find((r) => r.current_revision_status === 'CurrentEnforced' && r.law_revision_id)
+  )?.law_revision_id;
   if (!current) throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
 
   await rateLimit();
@@ -260,6 +288,89 @@ async function fetchLawDataFallback(lawId: string): Promise<EgovLawData> {
   if (byRevXml.ok) return lawDataFromXml(await byRevXml.text(), lawId);
   if (byRevXml.status !== 404) throw new Error(`e-Gov API エラー: ${byRevXml.status} ${byRevXml.statusText}`);
   throw new NotFoundError(`法令が見つかりません (law_id: ${lawId})`);
+}
+
+/**
+ * 法令の改正履歴（版の一覧）を取得する。未施行（UnEnforced）の版も含む。
+ */
+export async function fetchLawRevisions(lawId: string): Promise<EgovRevisionInfo[]> {
+  // 現行版（CurrentEnforced）は日付で変わるので、日本時間の日付ごとに分ける
+  const cacheKey = `${lawId}|${todayInJapan()}`;
+  const cached = lawRevisionsCache.get(cacheKey);
+  if (cached) return JSON.parse(cached);
+
+  await rateLimit();
+  const res = await fetch(`${EGOV_API_BASE}/law_revisions/${lawId}`, {
+    headers: { 'Accept': 'application/json' },
+  });
+  if (!res.ok) {
+    throw new Error(`e-Gov API 改正履歴エラー: ${res.status} ${res.statusText}`);
+  }
+  const json = await res.json();
+  const revisions = (json.revisions ?? []) as EgovRevisionInfo[];
+  lawRevisionsCache.set(cacheKey, JSON.stringify(revisions));
+  return revisions;
+}
+
+/** 条文番号を e-Gov の elm 指定（MainProvision-Article_69_4）に直す */
+export function toArticleElm(normalizedArticleNum: string): string {
+  return `MainProvision-Article_${normalizedArticleNum}`;
+}
+
+/** 条が存在しない版を表す印 */
+export const ARTICLE_MISSING = '__ARTICLE_MISSING__';
+
+/**
+ * 特定の版（law_revision_id）から本則の1条だけを取得し、比較用の文字列で返す。
+ * その版に条が無いときは ARTICLE_MISSING を返す。
+ */
+export async function fetchArticleSnapshot(
+  revisionId: string,
+  normalizedArticleNum: string,
+): Promise<string> {
+  const elm = toArticleElm(normalizedArticleNum);
+  const cacheKey = `${revisionId}|${elm}`;
+  const cached = lawArticleCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  await rateLimit();
+  const res = await fetch(
+    `${EGOV_API_BASE}/law_data/${encodeURIComponent(revisionId)}?response_format=json&elm=${encodeURIComponent(elm)}`,
+    { headers: { 'Accept': 'application/json' } },
+  );
+  let snapshot: string;
+  if (res.ok) {
+    // JSON の本文（law_full_text）だけを比べる。XML が返った・本文が欠けたときは比べられないのでエラーにする
+    // （呼び出し側で「確かめられず」になる。両版とも欠けて「変わらない」と誤って言わないため）
+    const body = (await res.text()).trimStart();
+    let full: unknown;
+    try {
+      full = body.startsWith('{') ? (JSON.parse(body) as { law_full_text?: unknown }).law_full_text : undefined;
+    } catch {
+      full = undefined;
+    }
+    // 指定した1条（<Article Num="42_4">）が返ったときだけ比べる。形が違う応答どうしを「変わらない」と言わない
+    const node = full as { tag?: unknown; attr?: { Num?: unknown } } | null | undefined;
+    if (!node || node.tag !== 'Article' || node.attr?.Num !== normalizedArticleNum) {
+      throw new Error(`e-Gov API の1条分の応答を読めません (${revisionId})`);
+    }
+    snapshot = JSON.stringify(full);
+  } else if (res.status === 400) {
+    // 「要素（elm）に合致する要素が法令本文に存在しません」= その版にはこの条が無い
+    const body = await res.text().catch(() => '');
+    if (!body.includes('存在しません')) {
+      throw new Error(`e-Gov API エラー: ${res.status} ${body.slice(0, 100)}`);
+    }
+    snapshot = ARTICLE_MISSING;
+  } else if (res.status === 404) {
+    // /law_data は法令によって版ごと 404 を返すことがある（2026-12-14 法人税法施行令・健康保険法）。
+    // 条が無いとは言い切れないので「確かめられず」にする（呼び出し側で null 扱い）
+    throw new Error(`e-Gov API エラー: 404 (${revisionId})`);
+  } else {
+    throw new Error(`e-Gov API エラー: ${res.status} ${res.statusText}`);
+  }
+  lawArticleCache.set(cacheKey, snapshot);
+  return snapshot;
 }
 
 /**
