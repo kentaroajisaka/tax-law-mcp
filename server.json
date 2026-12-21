@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kentaroajisaka/tax-law-mcp",
+  "description": "Japanese tax law MCP: e-Gov statutes, NTA administrative circulars, KFS tax tribunal decisions",
+  "repository": {
+    "url": "https://github.com/kentaroajisaka/tax-law-mcp",
+    "source": "github",
+    "id": "1169868641"
+  },
+  "version": "0.8.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "tax-law-mcp",
+      "version": "0.8.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
