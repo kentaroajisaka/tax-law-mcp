@@ -1,6 +1,6 @@
 {
   "name": "tax-law-mcp",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "mcpName": "io.github.kentaroajisaka/tax-law-mcp",
   "description": "MCP server & REST API for Japanese tax law — e-Gov API, NTA 通達, KFS 裁決事例",
   "type": "module",
